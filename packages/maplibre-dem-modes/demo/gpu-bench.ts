@@ -217,6 +217,42 @@ export async function runBenchmark(dem: DemSource, options: BenchOptions = {}, p
   return rows
 }
 
+export interface BurstRow { mode: string; path: BenchPath; tiles: number; median: number; min: number; max: number; fellBack: boolean }
+
+/** Tiles asked all at once, as a map asks them when it moves: milliseconds
+ *  until the last has answered (the whole tile function, elevation already
+ *  decoded), the median of `rounds`. The paths are run in turn inside each
+ *  round, so that the computer's other work weighs on all of them alike. */
+export async function runBurst(dem: DemSource, options: { only?: string; paths?: BenchPath[]; tiles?: number; rounds?: number } = {}): Promise<BurstRow[]> {
+  const tiles = benchTiles(dem, options.tiles ?? 24)
+  const paths = options.paths ?? ["webgl2", "webgl2-sync", "webgpu"]
+  const rows: BurstRow[] = []
+  for (const c of cases(dem)) {
+    if (options.only && !c.mode.includes(options.only)) continue
+    for (const [z, x, y] of tiles) await c.input(z, x, y)
+    const times = new Map<BenchPath, number[]>(paths.map((path) => [path, []]))
+    const fell = new Set<BenchPath>()
+    // One round more than asked: the first compiles the shaders and is not kept.
+    for (let round = 0; round <= (options.rounds ?? 7); round++) {
+      for (const path of paths) {
+        const compute = path === "webgl2-sync" ? "webgl2" : path
+        setWebgl2Readback(path === "webgl2-sync" ? "sync" : "async")
+        const fallbackBefore = gpuStats.fallback
+        const started = performance.now()
+        await Promise.all(tiles.map(([z, x, y]) => c.tile(compute, z, x, y)))
+        if (round) times.get(path)!.push(performance.now() - started)
+        if (compute !== "cpu" && gpuStats.fallback > fallbackBefore) fell.add(path)
+      }
+    }
+    for (const path of paths) {
+      const sorted = times.get(path)!.sort((a, b) => a - b)
+      rows.push({ mode: c.mode, path, tiles: tiles.length, median: median(sorted), min: sorted[0], max: sorted[sorted.length - 1], fellBack: fell.has(path) })
+    }
+  }
+  setWebgl2Readback("async")
+  return rows
+}
+
 export interface ScreenResult {
   /** From the change to the map at rest with every tile drawn. */
   ms: number

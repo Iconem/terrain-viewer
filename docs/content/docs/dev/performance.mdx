@@ -264,14 +264,93 @@ So about 0.4 ms a level on the CPU, 0.1 ms a level to hand to WebGL, 0.5 ms a le
 
 **Memory.** A grid of a 512 px tile is 1.06 MB, counted with its centre tile as 2.1 MB in the core. One screen of one mode held 1 to 4 grids in the core (2 to 8 MB) and 1 to 6 MB on the GPU path in use. After the whole benchmark (every mode and radius in turn) the core held 6 grids (12.6 MB) and each GPU path 12 entries (29.6 MB, under its bound of 32 MB). An entry on the GPU is the set of levels of a job: two radii that share an ancestor each hold their copy of it. The bounds: 32 MB in the core, 32 MB a GPU path.
 
-Still open: one texture a level instead of one a set of levels (it needs a sampler a level in the three shader copies); the read back, now the largest part of a GPU tile; the worker pool copies the ancestor grids to its worker for each CPU tile (not measured).
+Still open: one texture a level instead of one a set of levels (it needs a sampler a level in the three shader copies); the worker pool copies the ancestor grids to its worker for each CPU tile (not measured). The read back was looked into next.
+
+### Reading the values back
+
+After the ancestor grids, reading the values back was the largest part of a GPU tile. Seven ways to read faster were tried on 26 December 2026. **None is faster when a map moves, so the read is unchanged.** One of them is faster for a tile asked alone and slower in a pan; it was dropped. What was measured stays here so that it is not tried again blind.
+
+Chrome 159 (headless, on the graphics card: ANGLE over Direct3D 11), NVIDIA RTX A1000 laptop card, 20 logical cores, a computer shared with other work.
+
+**What a read costs.** A float target with nothing to compute, read both ways (median of 12):
+
+| Target read | Bytes | Blocking `readPixels` (ms) | Pixel buffer: wait for the fence (ms) | Pixel buffer: `getBufferSubData` (ms) |
+|---|---|---|---|---|
+| R32F read as RED / FLOAT, 512 px | 1 MB | 0.7 | 1.5 | 0.9 |
+| R32F read as RED / FLOAT, 1024 px | 4 MB | 1.9 | 3.3 | 3.7 |
+| R32F read as RED / FLOAT, 2048 px | 16 MB | 5.8 | 6.4 | 12.2 |
+| RGBA8 read as bytes, 512 px | 1 MB | 0.8 | 1.8 | 1.0 |
+| RGBA32F read as RGBA / FLOAT, 512 px | 4 MB | 2.8 | 3.6 | 5.0 |
+
+- **The cost follows the bytes.** There is almost no fixed cost a read, so one large read of several tiles (an atlas) saves at most 0.35 ms a tile with a blocking read, and nothing through a pixel buffer.
+- **One float a pixel is already what is read**: the browser offers RED / FLOAT for an R32F target here (`IMPLEMENTATION_COLOR_READ_FORMAT`), and the code asks for it. RGBA / FLOAT, the fallback, is four times the bytes and the time. Floats packed in the four bytes of an RGBA8 target are the same megabyte and no faster.
+- **No padding is read**: the target is the tile, 512 × 512.
+- **`getBufferSubData` costs more than a plain read of the same bytes** in Chrome, and the fence comes later when a pixel buffer is in the queue. The buffer's usage (`STREAM_READ`, `DYNAMIC_READ`, `STATIC_READ`, `DYNAMIC_COPY`), a new buffer or the same one, the fence set before or after the unbind, `getSyncParameter` instead of `clientWaitSync`, one more task before the copy: none changed it.
+- One sky view tile alone (fast, radius 32) through the pixel buffer: 0.3 ms to send and draw, 0.2 ms to ask the read, 4.5 ms until the fence is seen (165 looks at it, one a task), 2.1 ms in `getBufferSubData`. The same tile with a blocking read: 3.8 ms in all.
+- **WebGPU**: 0.3 to 0.7 ms to write the inputs and submit, 0.3 ms to copy the mapped values, and 3.7 to 5 ms waiting for `mapAsync` when a tile is asked alone, whatever the shader (the local relief model too): a floor of the browser. Asked 24 at once the waits overlap: 15 ms for 24 tiles of the local relief model, 0.65 ms a tile.
+
+**What was tried.** The code before and the code after in one page, run in turn. "Job" is the GPU part alone (inputs ready: send, draw, read), 24 tiles at z12, 512 px, medians of 7 or 9 rounds.
+
+| Tried | A tile at a time | 24 tiles at once | A pan in the map | Kept |
+|---|---|---|---|---|
+| WebGL 2: the jobs of a task read into one pixel buffer, one fence, one `getBufferSubData` | no gain (-0.4 to +0.3 ms) | no gain | | no |
+| WebGL 2: a buffer a job, one fence for the jobs of a task | 0.1 to 1.3 ms less, inside the noise of that run | no gain | | no |
+| WebGL 2: `texSubImage2D` for the inputs instead of `texImage2D` | no change | no change | | no |
+| WebGL 2: a target a job, the fence, then a plain `readPixels` (no pixel buffer) | **1.4 to 3.2 ms less** | **7 to 35 ms less** | **6 to 10 ms more** on two modes of three, the third unchanged | no |
+| WebGL 2: the same, with the pixel buffer kept for when the GPU is busy | no change | no gain | no change | no |
+| WebGL 2: the same without pixel buffer, the read put off until the GPU is idle (8 ms at most) | | | 15 to 24 ms more on two modes of three | no |
+| WebGPU: one staging buffer and one `mapAsync` for the jobs of a task | no gain | no gain | | no |
+
+The fourth line, in full. The blocking read and WebGPU run the same code in both states: their two numbers show the noise.
+
+| Job, ms a tile, one at a time (before → after) | WebGL 2 | WebGL 2, blocking read (same code) | WebGPU (same code) |
+|---|---|---|---|
+| Sky view, fast, radius 32 | 7.4 → 4.6 | 3.0 → 3.1 | 6.0 → 5.8 |
+| Sky view, fast, radius 64 | 6.7 → 4.5 | 3.0 → 2.9 | 5.0 → 5.0 |
+| Sky view, fast, radius 64, 16 directions | 7.7 → 6.3 | 3.3 → 3.2 | 5.0 → 4.3 |
+| Openness, fast, radius 64 | 7.2 → 4.0 | 3.0 → 2.9 | 5.4 → 4.9 |
+| Local dominance, radius 8 to 32 | 6.5 → 4.1 | 2.8 → 2.6 | 6.0 → 5.8 |
+| Local relief model, radius 32 | 5.6 → 3.7 | 2.4 → 2.3 | 5.9 → 5.8 |
+| Sky view, precise, radius 32 | 7.7 → 5.5 | 3.5 → 3.5 | 5.9 → 5.4 |
+| Cast shadows, radius 256 | 8.7 → 6.7 | 4.7 → 4.8 | 6.9 → 7.3 |
+
+| Job, ms for 24 tiles asked at once (before → after) | WebGL 2 | WebGL 2, blocking read (same code) | WebGPU (same code) |
+|---|---|---|---|
+| Sky view, fast, radius 32 | 96 → 63 | 77 → 80 | 46 → 52 |
+| Sky view, fast, radius 64 | 92 → 66 | 79 → 77 | 52 → 41 |
+| Sky view, fast, radius 64, 16 directions | 91 → 84 | 101 → 102 | 50 → 48 |
+| Openness, fast, radius 64 | 91 → 59 | 73 → 72 | 43 → 45 |
+| Local dominance, radius 8 to 32 | 69 → 54 | 56 → 56 | 37 → 25 |
+| Local relief model, radius 32 | 90 → 55 | 51 → 51 | 42 → 41 |
+| Sky view, precise, radius 32 | 119 → 106 | 123 → 127 | 63 → 79 |
+| Cast shadows, radius 256 | 99 → 76 | 96 → 103 | 60 → 47 |
+
+| A pan of 24 tiles in the map, ms until the last tile is computed: best (median) of 13, before → after | WebGL 2 | WebGPU (same code) |
+|---|---|---|
+| Sky view, fast, radius 32 | 100 (107) → 106 (121) | 79 (83) → 79 (84) |
+| Openness, fast, radius 64 | 99 (111) → 109 (120) | 80 (84) → 79 (85) |
+| Local dominance, radius 32 | 103 (132) → 102 (134) | 89 (102) → 75 (112) |
+
+- **The noise**: the same code run twice in turn differs by up to 0.7 ms for a tile at a time, by up to 7 ms (blocking read) and 16 ms (WebGPU) for 24 at once, and by 1 ms on the best pan in that run (14 ms on one line). A first run of 7 pans, on a busier computer, moved by 20 to 30 ms either way and showed nothing.
+- **Why the plain read loses in a pan**: commands run in order. In a pan new tiles are drawn while earlier ones wait to be read, and a plain `readPixels` then holds the thread until the tiles drawn after it are computed. The pixel buffer's copy does not wait for them. With 24 tiles sent in one go and read afterwards, nothing is queued behind a read, hence the gain there.
+- Without the pixel buffer in the queue the fence also comes 1 to 2 ms sooner: that is most of the gain for a tile alone. Keeping both (line five) loses it.
+- So the default read stays the pixel buffer and the fence, and `setWebgl2Readback("sync")` stays the fastest for one tile at the price of a blocked thread.
+- **In all these measures WebGPU is ahead of WebGL 2 as soon as several tiles are asked at once**: 25 to 79 ms against 69 to 119 ms for 24 jobs, and 15 to 20 % less on a pan. `"auto"` still tries WebGL 2 first; that order was set on single tiles and is worth another look.
+- The parts of one whole sky view tile alone, after all this (WebGL 2, default read): 0.5 ms for the input, 5 to 7 ms on the GPU and its read, 0.8 ms for the Terrarium bytes, 0.5 ms for the picture handed to MapLibre.
+
+**No read at all?** Not with the tile protocol as it is. MapLibre asks a protocol for a picture (an `ImageBitmap` or encoded bytes), and the modes hand it values written as Terrarium by the same code as the CPU tiles, which also serves the value under the pointer, the iso-lines and the export. To skip the read on the page's thread, the shader would have to write the Terrarium bytes itself to the compute canvas, and the tile would be `canvas.transferToImageBitmap()`, which stays on the GPU. It would take: the Terrarium rounding in the shader, bit for bit the CPU's (32-bit floats hold a value near 32768 only to 1/256, so the whole part and the fraction must be kept apart), in GLSL and in WGSL; one canvas image a tile; and values computed again on demand for the pointer and the export. For a `raster-dem` source MapLibre then reads the picture back itself, in its worker, to build the elevation it draws from: the read moves off the page's thread, it does not disappear. Only a painted `raster` tile (`colored`) would go from GPU to GPU with no read. Not built, not measured.
+
+**Output.** No shader or read code changed in the end. While the variants were tried, each was compared with the code before, bit for bit: 128 tiles on each of WebGL 2, WebGL 2 with the blocking read and WebGPU (8 modes, 8 tiles, each computed twice in two orders; 33,554,432 values a path), and 192 more asked 24 at once: no value differs. `lib/dem-golden.test.ts` and `lib/formats-golden.test.ts` pass with no recorded hash changed.
+
+**Run it again.** `__demo.runBenchmark` (a tile at a time) and `__demo.runBurst` (24 at once, the paths in turn) in the console of the package's `gpu.html`, and `__demo.pan` for a pan.
 
 ### What it means
 
 - A GPU path is worth it for sky view, openness and local dominance, and more so as the radius and the number of directions grow. It is not for the local relief model nor for cast shadows.
-- WebGL 2 and WebGPU are as fast as each other here. WebGL 2 is in every current browser, so `"auto"` tries it first.
+- WebGL 2 and WebGPU are as fast as each other for a tile asked alone. WebGL 2 is in every current browser, so `"auto"` tries it first. With many tiles at once WebGPU was ahead on 26 December (see "Reading the values back").
 - The compute runs on the page's own thread: the GPU does the work, but sending and reading back are not in a worker.
 - Keeping the ancestor grids between tiles took 1 to 7.5 ms off the GPU tiles that read them (26 December). It does not change which modes are worth the GPU: the local relief model is still faster on the CPU.
+- The read back has no cheaper form that holds in a pan (26 December): seven were tried, none kept.
 - Not measured: another browser, another graphics card, a phone, a computer with no separate graphics card.
 
 ## Before and after the packages

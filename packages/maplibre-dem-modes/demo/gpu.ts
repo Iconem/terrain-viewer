@@ -4,7 +4,7 @@ import { gpuLevelCache, gpuStats, gpuSupport, setGpuLevelCacheBytes, setWebgl2Re
 import { reliefMode, reliefTile, type ReliefOptions } from "@iconem/maplibre-dem-modes/relief"
 import { lightingMode } from "@iconem/maplibre-dem-modes/lighting"
 import { dem, makeMap, maplibregl, select, slider, showValueUnderPointer } from "./shared.ts"
-import { runBenchmark, screenTest, renderRows, type ScreenResult } from "./gpu-bench.ts"
+import { runBenchmark, runBurst, screenTest, renderRows, type ScreenResult } from "./gpu-bench.ts"
 
 const MEASURES = ["sky-view-factor", "openness", "local-dominance", "local-relief-model", "cast shadows"] as const
 type MeasureName = (typeof MEASURES)[number]
@@ -108,8 +108,9 @@ async function pan(type: ReliefOptions["type"] | "shadow", options: { radius: nu
   map.setLayoutProperty("shadow", "visibility", shadows ? "visible" : "none")
   // Over there once on another path (WebGL 2, or WebGPU when WebGL 2 is the
   // one measured): the elevation is decoded, the tiles of the path are not made.
-  // One step at a time, the map at rest between two: a change of mode and a
-  // move in the same instant left a tile that never finished loading.
+  // One step at a time, the map at rest between two, so that each step is
+  // timed alone. (A change of mode and a move in the same instant used to
+  // leave a tile that never finished loading: fixed in src/mode.ts, 2026-12-26.)
   map.panBy(shift, { animate: false })
   await atRest()
   apply(options.compute === "webgl2" ? "webgpu" : "webgl2")
@@ -132,4 +133,4 @@ document.getElementById("bench")!.addEventListener("click", async () => {
   results.replaceChildren(renderRows(rows))
 })
 
-Object.assign(window, { __demo: { maplibregl, map, relief, shadow, dem, runBenchmark, renderRows, screen, pan, gpuStats, gpuLevelCache, setGpuLevelCacheBytes, support, setWebgl2Readback, webgl2Context, webgpuDevice, reliefTile } })
+Object.assign(window, { __demo: { maplibregl, map, relief, shadow, dem, runBenchmark, runBurst, renderRows, screen, pan, gpuStats, gpuLevelCache, setGpuLevelCacheBytes, support, setWebgl2Readback, webgl2Context, webgpuDevice, reliefTile } })
