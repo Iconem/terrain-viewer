@@ -83,6 +83,38 @@ It is drawn at the print's own zoom, deeper than the screen's, so a poster shows
 
 ![Contours, roads and place names on an A2 at 300 dpi over Chamonix: the lines and the labels run across the seams between the four pieces](/screenshots/poster-export/poster-chamonix-a2-contours-labels.jpg)
 
+### Modes on a poster
+
+Every visualization mode of the panel comes out on a poster, top-down and as seen, in one piece or several. Each was exported in Chrome and compared with the live map: A4 at 150 dpi, and A3 at 300 dpi in two pieces for the modes that read their neighbours or the view (Matcap, Phong, the shadows, LRM, sky view, openness, local dominance).
+
+| Mode | On a poster | Limit |
+|---|---|---|
+| Hillshade, every method (Standard, Combined, Igor, Basic, Multidirectional, colored, Duotone) | Yes | |
+| Elevation Hypso, any ramp | Yes | |
+| Contours, geogrid, Iso-line with its fill | Yes | Lines keep their width in points, so they are thinner beside the relief than on screen |
+| Slope, Aspect, Curvature, TRI, TPI, Roughness, Blobness, Shape Index, Eigen Ratio, Orientation | Yes | A 3 × 3 pixel window: finer detail at the print's zoom |
+| LRM | Yes | Pyramid method: the radius is scaled to the print's zoom, to the nearest pyramid level. Gaussian method: radii are in metres, the same anywhere |
+| Sky-View Factor, Openness, Local Dominance | Yes | The search radius is scaled to cover the same ground as on screen, up to 256 px a ray |
+| nDSM / Difference | Yes | |
+| Matcap, live and tile renderers | Yes | Camera anchor follows the poster's camera: north up when top-down |
+| Phong, live and tile renderers, one to three colored lights, Fresnel rim | Yes | A camera-anchored light follows the poster's camera |
+| Terrain shadows, live renderer | Yes | Each piece marches its own rays; the far field is the same three zooms coarser |
+| Terrain shadows, tile renderer | Yes | Search Radius stays in tile pixels: on tiles a zoom deeper, shadows reach half as far. The live renderer has no such limit |
+| Building shadows | Yes | Up to 144 building tiles a piece |
+| GPU compute for relief modes (beta) | Yes | |
+| River REM | Yes | Within the area the river was found in, see below |
+| Tells detection (beta) | Yes | The candidates are those found at the print's zoom, which can differ from the screen's |
+| 3D landmarks (models, buildings, trees) | No | Drawn by a 3D engine of their own: the panel says so and the rest of the view is drawn |
+| Georeferenced map warped in the browser (Allmaps) | No | Same |
+
+![Phong lighting on a poster: the Matterhorn under three colored lights with a Fresnel rim, drawn by the live renderer, A4 at 150 dpi, white margin](/screenshots/poster-export/poster-matterhorn-a4-phong-three-lights.jpg)
+
+![Matcap on a poster drawn as seen: the Matterhorn tilted 60 degrees and turned 20, the live renderer's camera-anchored material, A4, dark layout](/screenshots/poster-export/poster-matterhorn-a4-matcap-as-seen.jpg)
+
+![Building shadows on a poster: the Louvre on the OpenStreetMap basemap, the sun in the south-east at 20 degrees, A4, white margin](/screenshots/poster-export/poster-louvre-a4-building-shadows.jpg)
+
+The live renderers of Matcap, Phong and the shadows draw with WebGL code of the app's own, which is not part of the map style the poster copies. Each hands a copy of itself to the poster's map, with the same settings, and the export waits for the terrain tiles they fetch.
+
 ### Dated imagery
 
 On historical imagery the caption carries the date that is drawn and its source, as the timeline's pill shows them: "Imagery of 2022-03-27 · Google". A capture seldom covers a whole frame at every zoom: where the date has no finer tiles, the map keeps that date, coarser, and so does the poster.
@@ -105,10 +137,10 @@ The file carries its own description, so a poster found later can be traced back
 ## Limits
 
 - **View A only**, and not what the page adds over the map: a split's blend of two views, the timeline, markers of the click tools.
-- **Not drawn**: layers the app draws with its own WebGL code (the in-browser Allmaps warp, 3D landmarks, deck.gl layers).
+- **Not drawn**: the 3D landmarks and the in-browser Allmaps warp, which have a 3D engine of their own. The panel names them when the view holds one.
 - **Large sheets take time and memory.** The picture is drawn in as few pieces as the graphics card allows (at most 4096 px a side) and stitched: an A4 or an A3 at 150 dpi and a 30 cm square at 300 dpi are one piece; an A2 at 300 dpi is 4961 × 7016 px in 4 pieces, a 50 × 70 cm 5906 × 8268 px in 4. Measured on a desktop with a fast connection: an A4 hillshade at 150 dpi in 2 to 3 s, an A2 with imagery at 300 dpi (192 terrain and 720 imagery tiles) in about 35 s, a 50 × 70 cm in about 25 s. The time is mostly the tiles' download: a second export of the same frame takes about a second.
 - **Relief modes computed in the browser** (sky view, openness, LRM) are the slowest, and are drawn at about half the print's resolution; a piece whose tiles are not ready after six minutes is drawn as it is and the closing message says so.
-- **Radii counted in tile pixels** (sky view, openness, LRM) cover less ground at the print's zoom than on screen, so those modes show finer forms on the poster.
+- **Radii counted in tile pixels** (sky view, openness, local dominance, the pyramid LRM) are scaled to the print's tile zoom, so they cover the ground they cover on screen. A longer ray costs more: at 300 dpi those modes take longer than on screen. The tile renderer of the terrain shadows keeps its Search Radius in tile pixels.
 - **As seen** relies on MapLibre internals to draw a large perspective in pieces; if a future version drops them, the export stops with a message rather than draw the pieces wrong. The sky is painted from the view's sky colours, not by MapLibre.
 - **Labels are placed piece by piece.** Each piece is drawn with a 100 px margin, and in the checks a label lying on a seam came out whole; a label placed differently on the two sides could still be cut.
 - **Tiles that fail to load** leave blank areas; the closing message counts them.
