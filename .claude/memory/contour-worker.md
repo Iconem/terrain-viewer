@@ -5,14 +5,22 @@ type: project
 ---
 
 Since 2026-11-18 there is no switch: `contourWorkerAtom` was removed and ContoursLayer.tsx's `contourWorker` is a constant `true` (the old DemSource paths stay, unreachable, until Jonathan says to delete them). It routes ContoursLayer.tsx
-through `lib/contour-worker-client.ts` + `lib/contour-worker-body.js` instead
+through `lib/contour-worker-client.ts` + `lib/contour-worker-entry.js` instead
 of maplibre-contour's DemSource. HarelM's suggestion on maplibre-style-spec#1374
 (2026-11-15); it makes our maplibre-contour#434 request unnecessary.
 
-- The worker script is maplibre-contour's UMD build (`dist/index.min.js?raw`,
-  relative node_modules path because the package `exports` hides dist/) plus
-  the plain-JS body, concatenated into a Blob and loaded with
-  `importScriptInWorkers`. The body may not import anything.
+- The worker script is `lib/contour-worker-entry.js`, an ES module that
+  imports maplibre-contour, bundled by Vite into its own file
+  (`?worker&url`) and loaded with `importScriptInWorkers(<absolute address> + "#.mjs")`.
+  MapLibre 6 imports a script whose address ends in ".mjs" with a true
+  `import()`; any other address is fetched as text and run through `eval`.
+  Until 2026-12-26 it was a Blob (UMD text plus a plain body) on that second
+  route: in a frame without an origin (sandbox without allow-same-origin: the
+  MCP app frame, any sandboxed embed) the worker's fetch of the page's blob:
+  address fails ("[ContoursLayer] Worker init error: Failed to fetch", five
+  times, no contours), and under a content security policy `eval` is refused
+  as well. Proven in headed Chrome with `mcp/host-test.mjs`
+  (`HOST_ARGS` with the contours mode, `TV_BASE_URL` on a local build).
 - `tv-contour://<key>/{z}/{x}/{y}?o=<JSON>` is registered in the workers; MapLibre
   loads vector tiles there, so isolines run off the main thread.
 - DEM reads: http(s) fetched in the worker; any other scheme goes to the main

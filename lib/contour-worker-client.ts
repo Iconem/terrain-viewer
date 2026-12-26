@@ -1,9 +1,7 @@
 import { getGlobalDispatcher, importScriptInWorkers } from "maplibre-gl"
-// maplibre-contour's UMD build, as text: it defines self.mlcontour
-// (LocalDemManager, decodeParsedImage) in the worker. Relative path because the
-// package's "exports" map does not expose dist/ subpaths.
-import mlcontourUmd from "../node_modules/maplibre-contour/dist/index.min.js?raw"
-import workerBody from "./contour-worker-body.js?raw"
+// The script MapLibre's workers import: maplibre-contour plus the
+// tv-contour:// protocol, bundled by Vite into a file of its own.
+import contourWorkerEntryUrl from "./contour-worker-entry.js?worker&url"
 import { loadTileBitmap } from "./normal-derived-protocol"
 
 /**
@@ -15,8 +13,9 @@ import { loadTileBitmap } from "./normal-derived-protocol"
  * fetch() cannot reach the app's protocol handlers.
  *
  * On, the route HarelM described on maplibre-style-spec#1374:
- * - importScriptInWorkers loads maplibre-contour plus contour-worker-body.js
- *   into MapLibre's own workers, where it registers a `tv-contour://` protocol.
+ * - importScriptInWorkers loads contour-worker-entry.js (maplibre-contour
+ *   inside) into MapLibre's own workers, where it registers a `tv-contour://`
+ *   protocol.
  *   The contour vector source asks for those URLs, MapLibre loads vector
  *   tiles in its workers, so isolines and vector-tile encoding run there.
  * - The worker reads the DEM: plain http(s) by itself, everything else by a
@@ -37,10 +36,20 @@ export function ensureContourWorker(): Promise<void> {
     dispatcher.registerMessageHandler("tv-contour-tile" as never, (async (_mapId: string, params: { url: string }, abortController: AbortController) => {
       return loadTileBitmap(params.url, abortController.signal)
     }) as never)
-    const blob = new Blob([mlcontourUmd, "\n;\n", workerBody], { type: "text/javascript" })
-    // Kept alive for the session: workers the pool spawns later never exist
-    // (the global pool is fixed-size and already created by this call).
-    await importScriptInWorkers(URL.createObjectURL(blob))
+    // MapLibre loads a script into a worker in one of two ways: a true
+    // `import()` when the address ends in ".mjs", otherwise it fetches the
+    // text and runs it through `eval`. The second was used until 2026-12-26,
+    // on a Blob: in the MCP app frame (no origin, a content security policy)
+    // the worker's fetch of the blob: address failed, and `eval` needs
+    // 'unsafe-eval' there anyway, so contours never started. Now the script
+    // is a built file of the app, imported from the same address as
+    // MapLibre's own worker (what a frame must allow for the map to draw at
+    // all). The "#.mjs" fragment only selects the import route; the file
+    // keeps Vite's name. Absolute, because the worker's own address may be a
+    // blob: or data: one.
+    const url = new URL(contourWorkerEntryUrl, document.baseURI)
+    url.hash = ".mjs"
+    await importScriptInWorkers(url.href)
   })()
   ready.catch(() => { ready = null })
   return ready

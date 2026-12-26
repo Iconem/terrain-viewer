@@ -47,7 +47,7 @@ cd mcp && pnpm install
 pnpm test                # builds, then runs every tool over stdio (network; NO_SCREENSHOT=1 skips the picture)
 pnpm start               # Streamable HTTP on http://localhost:3300/mcp
 node server.mjs --stdio  # stdio, for a desktop client (run `pnpm build` first)
-pnpm host                # a stand-in host on http://localhost:3301/ (HOST_FRAMES=allow|deny, HOST_VIEW=exact)
+pnpm host                # a stand-in host on http://localhost:3301/ (HOST_FRAMES=allow|deny, HOST_VIEW=exact, HOST_ARGS=<JSON view>, TV_BASE_URL=<a local build served with CORS>)
 ```
 
 Environment: `TV_BASE_URL` (default `https://terrain-viewer.iconem.com/`),

@@ -165,3 +165,14 @@ fails: the blocked thing is `eval` (script-src), so the earlier "contours
 need WebAssembly" was wrong. The page changes its own address (the app's
 URL state): `liveUrl()` turns it into the link "Open in the browser" opens.
 Claude Desktop's local `terrain-viewer` entry was put back on 2026-11-21.
+
+## Contours in the view fixed (2026-12-26)
+
+The contour failure noted above was neither WebAssembly nor only `eval`: the
+worker could not fetch the page's blob: script at all in a frame without an
+origin. The script is now a built file imported by address, see
+[[contour-worker]]. Checked in `host-test.mjs` (`HOST_ARGS`, `TV_BASE_URL` on
+a local build): contours draw, MapLibre's four workers and the four compute
+workers start, no worker error. The `wasm-eval` report still shows without
+`HOST_WASM` (LERC, the COG reader); it breaks nothing in a view of tile
+datasets.
