@@ -50,6 +50,9 @@ const MAX_SHADOW_M = 600
 // the current sun height, capped (a sun near the horizon would otherwise
 // ask for the whole city).
 const MAX_REACH_M = 3000
+// On a poster (posterClone): a piece of the print covers more ground than the
+// screen, 12 x 12 tiles of it at most.
+const POSTER_MAX_TILES = 144
 // Tiles per rebuild at most: a tilted view's bounds can reach the horizon.
 // 16 (a 4 x 4 window around the centre) is what a z17 view needs with the
 // sun at 10 degrees (3 km reach, z14 tiles of about 1.9 km): Jonathan,
@@ -106,8 +109,8 @@ const contains = (outer: TileRange, inner: TileRange) => outer.x0 <= inner.x0 &&
  * shadow at this sun height, in tile units, clamped to MAX_TILES around
  * the centre.
  */
-function neededTiles(map: maplibregl.Map, altitude: number, zoom: number): TileRange | null {
-  if (map.getZoom() < MIN_ZOOM - 0.5) return null
+function neededTiles(map: maplibregl.Map, altitude: number, zoom: number, maxTiles = MAX_TILES, anyZoom = false): TileRange | null {
+  if (!anyZoom && map.getZoom() < MIN_ZOOM - 0.5) return null
   const n = 2 ** zoom
   const b = map.getBounds()
   const sw = maplibregl.MercatorCoordinate.fromLngLat(b.getSouthWest()), ne = maplibregl.MercatorCoordinate.fromLngLat(b.getNorthEast())
@@ -119,8 +122,8 @@ function neededTiles(map: maplibregl.Map, altitude: number, zoom: number): TileR
     x0: clamp(Math.floor((sw.x - reach) * n)), x1: clamp(Math.floor((ne.x + reach) * n)),
     y0: clamp(Math.floor((ne.y - reach) * n)), y1: clamp(Math.floor((sw.y + reach) * n)),
   }
-  const side = Math.floor(Math.sqrt(MAX_TILES))
-  if ((range.x1 - range.x0 + 1) * (range.y1 - range.y0 + 1) > MAX_TILES) {
+  const side = Math.floor(Math.sqrt(maxTiles))
+  if ((range.x1 - range.x0 + 1) * (range.y1 - range.y0 + 1) > maxTiles) {
     const cx = Math.floor(c.x * n), cy = Math.floor(c.y * n), half = Math.floor(side / 2)
     range.x0 = Math.max(range.x0, cx - half); range.x1 = Math.min(range.x1, cx - half + side - 1)
     range.y0 = Math.max(range.y0, cy - half); range.y1 = Math.min(range.y1, cy - half + side - 1)
@@ -261,8 +264,38 @@ class ShadowLayer implements CustomLayerInterface {
   timings: { sourceId: string; firstMs: number | null; completeMs: number | null; tiles: number; fetchMs: number[]; decodeMs: number[]; geometryMs: number } | null = null
   private sourceSetAt = 0
 
+  // A copy drawn on a poster's offscreen map (lib/poster-render.ts): it has
+  // no React wrapper, so it opens its source and follows that map by itself.
+  private poster: { entry: VectorSourceEntry | null; draws: boolean } | null = null
+  private inFlight = 0
+  private sourceFailed = false
+  private onPosterMove = () => this.rebuild()
+  /** A copy of this layer for the poster's map, with the same light, colour,
+   *  default height and buildings source. It draws only if this one does
+   *  (the shadows start at zoom 13 on screen). */
+  posterClone(): ShadowLayer {
+    const copy = new ShadowLayer()
+    copy.azimuth = this.azimuth; copy.altitude = this.altitude
+    copy.color = [...this.color] as [number, number, number, number]
+    copy.defaultHeight = this.defaultHeight
+    copy.poster = { entry: this.entry, draws: !!this.map && this.map.getZoom() >= MIN_ZOOM - 0.5 }
+    return copy
+  }
+  /** Whether the source or building tiles are still on their way, or a
+   *  rebuild is due: the poster waits on this. */
+  posterBusy(): boolean {
+    if (!this.poster?.draws || !this.entry) return false
+    return this.timer !== undefined || this.inFlight > 0 || (!this.source && !this.sourceFailed)
+  }
+
   onAdd(map: maplibregl.Map, gl: WebGL2RenderingContext) {
     this.map = map; this.gl = gl
+    if (this.poster?.draws && this.poster.entry) {
+      this.setSource(this.poster.entry)
+      // Each piece of the poster is a move of its map (a jump, or a shifted
+      // centre of perspective with a move event): the buildings of that piece.
+      map.on("move", this.onPosterMove)
+    }
     this.maskProgram = compile(gl, MASK_VS, MASK_FS)
     this.blitProgram = compile(gl, BLIT_VS, BLIT_FS)
     this.sweepBuf = gl.createBuffer(); this.roofBuf = gl.createBuffer(); this.quadBuf = gl.createBuffer()
@@ -271,7 +304,8 @@ class ShadowLayer implements CustomLayerInterface {
     this.fbo = gl.createFramebuffer(); this.tex = gl.createTexture()
     this.tileFbo = gl.createFramebuffer(); this.tileTex = gl.createTexture()
   }
-  onRemove(_map: maplibregl.Map, gl: WebGL2RenderingContext) {
+  onRemove(map: maplibregl.Map, gl: WebGL2RenderingContext) {
+    if (this.poster) map.off("move", this.onPosterMove)
     for (const b of [this.sweepBuf, this.roofBuf, this.quadBuf]) if (b) gl.deleteBuffer(b)
     if (this.fbo) gl.deleteFramebuffer(this.fbo)
     if (this.tex) gl.deleteTexture(this.tex)
@@ -283,7 +317,7 @@ class ShadowLayer implements CustomLayerInterface {
     this.dispose()
   }
   dispose() {
-    clearTimeout(this.timer)
+    clearTimeout(this.timer); this.timer = undefined
     this.range = null
     this.entry = null; this.source = null
     abortBuildingTilesExcept(this, new Set())
@@ -298,6 +332,7 @@ class ShadowLayer implements CustomLayerInterface {
     this.entry = entry
     this.sourceSetAt = performance.now()
     this.timings = { sourceId: entry.id, firstMs: null, completeMs: null, tiles: 0, fetchMs: [], decodeMs: [], geometryMs: 0 }
+    this.sourceFailed = false
     openBuildingSource(entry).then((source) => {
       if (this.entry !== entry) return
       this.source = source
@@ -306,6 +341,7 @@ class ShadowLayer implements CustomLayerInterface {
       if (this.entry !== entry) return
       console.warn(`[building-shadows] ${entry.id}:`, e)
       this.source = null
+      this.sourceFailed = true
       this.rebuild()
       this.onStats?.({ sourceId: entry.id, tiles: 0, pending: 0, buildings: 0, stated: 0, floors: 0, error: e instanceof Error ? e.message : String(e) })
     })
@@ -313,7 +349,7 @@ class ShadowLayer implements CustomLayerInterface {
   /** A rebuild once things settle (the map, a burst of arriving tiles). */
   schedule() {
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.rebuild(), 150)
+    this.timer = setTimeout(() => { this.timer = undefined; this.rebuild() }, 150)
   }
   /** The light moved: a lower sun may need buildings from further away. */
   setLight(azimuth: number, altitude: number) {
@@ -322,8 +358,12 @@ class ShadowLayer implements CustomLayerInterface {
     const map = this.map
     if (!map) return
     if (!this.source) return
-    const range = neededTiles(map, altitude, this.source.zoom)
+    const range = this.tilesFor(map, altitude, this.source.zoom)
     if (range && (!this.range || !contains(this.range, range))) this.schedule()
+  }
+  /** The building tiles the view needs; a poster's piece takes more, at its own (deeper) zoom. */
+  private tilesFor(map: maplibregl.Map, altitude: number, zoom: number): TileRange | null {
+    return this.poster ? neededTiles(map, altitude, zoom, POSTER_MAX_TILES, true) : neededTiles(map, altitude, zoom)
   }
   /**
    * The map settled or building tiles arrived: build the geometry from the
@@ -334,7 +374,7 @@ class ShadowLayer implements CustomLayerInterface {
     const map = this.map, gl = this.gl
     if (!map || !gl) return
     const source = this.source
-    const range = (this.range = source ? neededTiles(map, this.altitude, source.zoom) : null)
+    const range = (this.range = source ? this.tilesFor(map, this.altitude, source.zoom) : null)
     const tiles: BuildingTile[] = []
     const keep = new Set<string>()
     let pending = 0
@@ -346,12 +386,13 @@ class ShadowLayer implements CustomLayerInterface {
         if (tile) tiles.push(tile)
         else {
           pending++
+          this.inFlight++
           void requestBuildingTile(source, x, y, this).then((result) => {
             const r = this.range
             if (!result || !this.map || this.source !== source) return
             this.timings?.fetchMs.push(result.fetchMs); this.timings?.decodeMs.push(result.decodeMs)
             if (r && x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1) this.schedule()
-          })
+          }).finally(() => { this.inFlight-- })
         }
       }
     }

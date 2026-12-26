@@ -23,7 +23,7 @@ import { drawnCredits } from "./stated-credit"
 import {
   CHUNK_MARGIN_PX, MAX_PIECE_CANVAS_PX, POSTER_MADE_WITH, buildPosterExif, buildPosterPdf, creditsText, formatCoordinates, formatScale,
   frameCenter, frameGroundWidthM, jpegWithMetadata, mapScale, niceScaleBar, paperMm, paperPixels, pngWithMetadata, posterLayout, posterPdfInfo,
-  posterCustomLayerPlan, posterPngText, posterRenderPlan, posterSeenPlan, seenHorizon, tileSourceNeed, PAPER_SIZES, EARTH_CIRCUMFERENCE_M,
+  posterCustomLayerPlan, posterPngText, posterRenderPlan, posterSeenPlan, printModeAddress, rasterTileZoom, seenHorizon, tileSourceNeed, PAPER_SIZES, EARTH_CIRCUMFERENCE_M,
   type PaperId, type PosterDpi, type PosterFormat, type PosterFrame, type PosterLayout, type PosterMetadata, type PosterOrientation,
   type PosterStyle, type PosterView, type Rect, type Size, type TileSourceNeed,
 } from "./poster"
@@ -159,9 +159,10 @@ const isComputed = (id: string, source: { tiles?: string[]; url?: string }) => {
  *  the map are deeper tiles from the server: about one texel per printed
  *  pixel, so a quarter of the source's size at 300 dpi (128 px for a DEM,
  *  64 px for 256 px imagery: sixteen times the screen's tiles for the same
- *  ground, which is what 300 dpi is). Computed tiles go half as deep: each costs a computation,
- *  and a radius counted in tile pixels (sky view, openness, LRM) then stays
- *  closer to what the screen shows. */
+ *  ground, which is what 300 dpi is). Computed tiles go half as deep: each
+ *  costs a computation, and a radius counted in tile pixels (sky view,
+ *  openness, LRM), which the print scales to cover the same ground
+ *  (printModeAddress), then costs half as much. */
 function printTileSize(id: string, source: RasterLike, tileDivisor: number): number {
   const size = source.tileSize ?? 512
   const divisor = isComputed(id, source) ? Math.max(1, tileDivisor / 2) : tileDivisor
@@ -183,14 +184,15 @@ export function maxPieceCanvasPx(live: maplibregl.Map): number {
 }
 
 /** The live map's style, made for the print: raster tiles sized for the
- *  print's pixel density, no custom (WebGL) layers, which belong to the live
+ *  print's pixel density, the relief modes' pixel radii scaled to the print's
+ *  tile zoom (printModeAddress), no custom (WebGL) layers, which belong to the live
  *  map's context (addCustomLayers puts copies of the printable ones back),
  *  Mercator. Top-down, the terrain mesh and the sky go; as
  *  seen, they stay, the sky's own colours made transparent: MapLibre places
  *  its sky from the canvas' centre, which is wrong for an off-axis piece, so
  *  the sheet's sky is painted under the pieces (paintSky) and only the fog
  *  the sky puts on far terrain is left to MapLibre. */
-function printStyle(live: maplibregl.Map, tileDivisor: number, seen: boolean): maplibregl.StyleSpecification {
+function printStyle(live: maplibregl.Map, tileDivisor: number, seen: boolean, printZoom: number): maplibregl.StyleSpecification {
   const style = live.getStyle()
   const layerSources = new Set(style.layers.map((layer) => (layer as { source?: string }).source))
   const sources: maplibregl.StyleSpecification["sources"] = {}
@@ -198,7 +200,12 @@ function printStyle(live: maplibregl.Map, tileDivisor: number, seen: boolean): m
     if (source.type !== "raster" && source.type !== "raster-dem") { sources[id] = source; continue }
     // The DEM that only carries the terrain mesh keeps the tiles the live map already has.
     if (seen && id === style.terrain?.source && !layerSources.has(id)) { sources[id] = source; continue }
-    sources[id] = { ...source, tileSize: printTileSize(id, source, tileDivisor) }
+    const tileSize = printTileSize(id, source, tileDivisor)
+    // A radius counted in pixels of the mode's own tiles (sky view, openness,
+    // local dominance, the LRM's pyramid) is scaled by how
+    // much deeper the print's tiles are, to cover the ground it covers on screen.
+    const deeper = rasterTileZoom(printZoom, tileSize, source.minzoom, source.maxzoom) - rasterTileZoom(live.getZoom(), source.tileSize ?? 512, source.minzoom, source.maxzoom)
+    sources[id] = { ...source, tileSize, ...(source.tiles ? { tiles: source.tiles.map((address) => printModeAddress(address, deeper)) } : {}) }
   }
   const layers = style.layers
     .filter((layer) => (layer.type as string) !== "custom")
@@ -238,11 +245,11 @@ const customImplementation = (map: maplibregl.Map, id: string): (Partial<PosterP
 export function posterCustomLayers(live: maplibregl.Map) {
   let order: string[] = []
   try { order = live.getLayersOrder() } catch { /* no style yet */ }
-  return posterCustomLayerPlan(order.map((id) => {
+  const hidden = (id: string) => { try { return live.getLayoutProperty(id, "visibility") === "none" } catch { return false } }
+  return posterCustomLayerPlan(order.filter((id) => !hidden(id)).map((id) => {
     const implementation = customImplementation(live, id)
-    const hidden = implementation && (() => { try { return live.getLayoutProperty(id, "visibility") === "none" } catch { return false } })()
-    return { id, custom: !!implementation && !hidden, printable: typeof implementation?.posterClone === "function" }
-  }).filter((layer) => layer.custom || !customImplementation(live, layer.id)))
+    return { id, custom: !!implementation, printable: typeof implementation?.posterClone === "function" }
+  }))
 }
 
 /** The ids of the layers of the live map a poster leaves out (drawn by WebGL
@@ -469,7 +476,7 @@ async function renderMapInto(
       }
     map = new maplibregl.Map({
       container,
-      style: printStyle(live, plan.tileDivisor, !!seen),
+      style: printStyle(live, plan.tileDivisor, !!seen, topdown ? topdown.zoom : live.getZoom() + seen!.zoomDelta),
       ...camera,
       minZoom: -2, maxZoom: 24,
       interactive: false, attributionControl: false,

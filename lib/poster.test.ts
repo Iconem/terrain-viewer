@@ -11,6 +11,7 @@ import {
   niceScaleBar, formatCoordinates, creditsText, posterRenderPlan, posterPieces, posterSeenPlan, seenHorizon, tileSourceNeed, tileNeedText,
   buildPosterPdf, jpegSize, CHUNK_MARGIN_PX, MAX_PIECE_CANVAS_PX, EARTH_CIRCUMFERENCE_M, crc32, pngChunks, pngText, pngWithMetadata,
   buildPosterExif, jpegWithMetadata, posterPdfInfo, pdfInfo, posterPngText, posterDescription, POSTER_MADE_WITH,
+  posterCustomLayerPlan, posterUndrawnNames, printModeAddress, rasterTileZoom, PRINT_MAX_RAY_PX,
   type PosterFrame, type PosterMetadata,
 } from "./poster.ts"
 
@@ -404,4 +405,92 @@ test("the metadata of the PDF and of its JPEG, read back", () => {
   // The JPEG in the PDF is the one with the EXIF.
   const text = Buffer.from(pdf).toString("latin1")
   assert.match(text, new RegExp(`/Filter /DCTDecode /Length ${out.length} `))
+})
+
+test("custom layers go under the same layer on the print as on screen", () => {
+  const style = (id: string) => ({ id, custom: false })
+  const live = (id: string) => ({ id, custom: true, printable: true })
+  // Bottom first, as map.getLayersOrder() gives them.
+  const plan = posterCustomLayerPlan([
+    style("background"), style("basemap"), live("matcap-live"), style("slot-matcap"), style("hillshade"),
+    live("phong-live"), style("slot-phong"), live("shadow-live"), style("slot-shadows"), style("labels"),
+  ])
+  // Top first: each `before` is in the print when its layer is added.
+  assert.deepEqual(plan.add, [
+    { id: "shadow-live", before: "slot-shadows" },
+    { id: "phong-live", before: "slot-phong" },
+    { id: "matcap-live", before: "slot-matcap" },
+  ])
+  assert.deepEqual(plan.skipped, [])
+})
+
+test("a custom layer under another one, on top of the style, or not printable", () => {
+  const plan = posterCustomLayerPlan([
+    { id: "basemap", custom: false },
+    { id: "phong-live", custom: true, printable: true },
+    { id: "landmarks-roofs", custom: true },
+    { id: "shadow-live", custom: true, printable: true },
+    { id: "labels", custom: false },
+    { id: "landmarks-models", custom: true, printable: false },
+    { id: "matcap-live", custom: true, printable: true },
+  ])
+  assert.deepEqual(plan.add, [
+    // Nothing above it: on top of everything.
+    { id: "matcap-live", before: undefined },
+    { id: "shadow-live", before: "labels" },
+    // Under the copy of the custom layer above it, not under the one left out.
+    { id: "phong-live", before: "shadow-live" },
+  ])
+  assert.deepEqual(plan.skipped, ["landmarks-roofs", "landmarks-models"])
+  assert.deepEqual(posterCustomLayerPlan([]), { add: [], skipped: [] })
+  assert.deepEqual(posterCustomLayerPlan([{ id: "a", custom: false }]), { add: [], skipped: [] })
+})
+
+test("the layers a poster leaves out are named once, in the reader's words", () => {
+  assert.deepEqual(posterUndrawnNames(["landmarks-roofs", "landmarks-models", "landmarks-trees"]), ["3D landmarks (models, buildings, trees)"])
+  assert.deepEqual(posterUndrawnNames(["overlay-basemap-abc", "landmarks-trees"]), ["georeferenced map warped in the browser (Allmaps)", "3D landmarks (models, buildings, trees)"])
+  assert.deepEqual(posterUndrawnNames(["my-layer"]), ["layer “my-layer”"])
+  assert.deepEqual(posterUndrawnNames([]), [])
+})
+
+test("the tile zoom of a raster source at a map zoom", () => {
+  assert.equal(rasterTileZoom(12.6, 512), 13)
+  assert.equal(rasterTileZoom(13.7, 512), 14)
+  assert.equal(rasterTileZoom(13.7, 256), 15)
+  assert.equal(rasterTileZoom(13.7, 128), 16)
+  assert.equal(rasterTileZoom(13.7, 128, 0, 14), 14, "no deeper than the source")
+  assert.equal(rasterTileZoom(2, 512, 5), 5)
+  assert.equal(rasterTileZoom(-3, 512), 0)
+})
+
+test("radii counted in tile pixels cover the same ground on tiles a zoom or two deeper", () => {
+  const dem = "terrarium/512/https%3A%2F%2Ftiles.example%2F%7Bz%7D%2F%7Bx%7D%2F%7By%7D.png/{z}/{x}/{y}"
+  // Sky view and openness: the ray doubles per zoom, up to the print's limit.
+  assert.equal(printModeAddress(`svf://${dem}?r=8&precision=fast`, 1), `svf://${dem}?r=16&precision=fast`)
+  assert.equal(printModeAddress(`svf://${dem}?r=8&precision=fast&compute=webgl2`, 2), `svf://${dem}?r=32&precision=fast&compute=webgl2`)
+  assert.equal(printModeAddress(`openness://${dem}?r=32&mode=negative&precision=precise`, 2), `openness://${dem}?r=128&mode=negative&precision=precise`)
+  assert.equal(printModeAddress(`openness://${dem}?r=32&mode=positive&precision=fast`, 5), `openness://${dem}?r=${PRINT_MAX_RAY_PX}&mode=positive&precision=fast`)
+  // Local dominance: both radii.
+  assert.equal(printModeAddress(`local-dominance://${dem}?rmin=8&rmax=32`, 1), `local-dominance://${dem}?rmin=16&rmax=64`)
+  // The LRM's pyramid: one level more per zoom; its radii in metres stay.
+  assert.equal(printModeAddress(`lrm://${dem}?k=4`, 2), `lrm://${dem}?k=6`)
+  assert.equal(printModeAddress(`lrm://${dem}?k=6`, 3), `lrm://${dem}?k=8`)
+  assert.equal(printModeAddress(`lrm://${dem}?g=8,18,35&w=0.45,0.35,0.2`, 2), `lrm://${dem}?g=8,18,35&w=0.45,0.35,0.2`)
+  // The shadow tiles are left alone: their protocol drops a light or a radius that is not the live map's.
+  assert.equal(printModeAddress(`shadow://110/14/256/${dem}`, 1), `shadow://110/14/256/${dem}`)
+  // The upstream's own address is not read: a `k=` or `r=` in it stays.
+  const odd = "terrarium/512/https%3A%2F%2Ftiles.example%2F%7Bz%7D.png%3Fk%3D3%26r%3D9/{z}/{x}/{y}"
+  assert.equal(printModeAddress(`svf://${odd}?r=8&precision=fast`, 1), `svf://${odd}?r=16&precision=fast`)
+})
+
+test("an address is left alone when the zoom is the same or the mode has no radius in pixels", () => {
+  const dem = "terrarium/512/x/{z}/{x}/{y}"
+  for (const address of [`svf://${dem}?r=8&precision=fast`, `lrm://${dem}?k=4`, `shadow://110/14/256/${dem}`]) assert.equal(printModeAddress(address, 0), address)
+  for (const address of [`slope://${dem}`, `tpi://${dem}`, `matcap://${dem}?r=30`, "https://tiles.example/{z}/{x}/{y}.png?r=8", `cog://x?k=2`]) {
+    assert.equal(printModeAddress(address, 2), address)
+  }
+  // A print coarser than the screen: the radius shrinks, never under a pixel or a level.
+  assert.equal(printModeAddress(`svf://${dem}?r=8&precision=fast`, -1), `svf://${dem}?r=4&precision=fast`)
+  assert.equal(printModeAddress(`svf://${dem}?r=2&precision=fast`, -3), `svf://${dem}?r=1&precision=fast`)
+  assert.equal(printModeAddress(`lrm://${dem}?k=2`, -3), `lrm://${dem}?k=1`)
 })
