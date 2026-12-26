@@ -219,6 +219,18 @@ export class ShadowLiveLayer implements CustomLayerInterface {
     this.changed()
   }
 
+  /** A copy of this layer for another map (the poster's offscreen one): the
+   *  mosaics and programs belong to one WebGL context. */
+  posterClone(): ShadowLiveLayer {
+    return new ShadowLiveLayer(this.id, { ...this.options })
+  }
+
+  /** Whether DEM tiles of the mosaics are still on their way (the poster
+   *  waits on this; MapLibre's idle event does not know about them). */
+  posterBusy(): boolean {
+    return !this.failed && this.pending.size > 0
+  }
+
   /** For the dev console and tests: what the layer currently holds. */
   debugState() {
     return {

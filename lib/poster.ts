@@ -362,6 +362,93 @@ export function seenHorizon(pitchDeg: number, plan: Pick<PosterSeenPlan, "pixelR
   }
 }
 
+// ------------------------------------------- layers drawn by the app's WebGL
+
+/** A layer of the live map, in drawing order (bottom first). */
+export interface LiveLayerInfo {
+  id: string
+  /** Drawn by the app's own WebGL code (a MapLibre custom layer): not part of the style the print copies. */
+  custom: boolean
+  /** A custom layer that can hand a copy of itself to the print map (posterClone). */
+  printable?: boolean
+}
+
+export interface PosterCustomLayerPlan {
+  /** The custom layers to copy into the print map, in the order to add them
+   *  (top first, so that each `before` is already there), each with the id of
+   *  the layer it sits under; undefined: on top of everything. */
+  add: { id: string; before: string | undefined }[]
+  /** The custom layers the print cannot draw. */
+  skipped: string[]
+}
+
+/** Where the live map's custom layers go in the print map: each printable
+ *  one under the same layer as on screen (the nearest layer above it that
+ *  the print holds), the others listed as left out. */
+export function posterCustomLayerPlan(order: readonly LiveLayerInfo[]): PosterCustomLayerPlan {
+  const add: PosterCustomLayerPlan["add"] = []
+  const skipped: string[] = []
+  let above: string | undefined
+  for (let i = order.length - 1; i >= 0; i--) {
+    const layer = order[i]
+    if (!layer.custom) { above = layer.id; continue }
+    if (!layer.printable) { skipped.unshift(layer.id); continue }
+    add.push({ id: layer.id, before: above })
+    above = layer.id
+  }
+  return { add, skipped }
+}
+
+/** What a reader calls a layer the poster leaves out, from its id; the same
+ *  name once for layers that go together (the 3D landmarks' three). */
+export function posterUndrawnNames(ids: readonly string[]): string[] {
+  const name = (id: string) =>
+    /^landmarks-/.test(id) ? "3D landmarks (models, buildings, trees)"
+    : /^overlay-basemap-/.test(id) ? "georeferenced map warped in the browser (Allmaps)"
+    : `layer “${id}”`
+  return [...new Set(ids.map(name))]
+}
+
+// ------------------------------------------- radii counted in tile pixels
+
+/** The zoom of the tiles a raster source of `tileSize` is drawn with at a
+ *  map zoom (512 px tiles, as MapLibre counts it): the nearest whole zoom,
+ *  no deeper than the source goes. */
+export function rasterTileZoom(mapZoom: number, tileSize: number, minzoom = 0, maxzoom = 24): number {
+  return Math.max(minzoom, Math.min(maxzoom, Math.max(0, Math.round(mapZoom + Math.log2(512 / tileSize)))))
+}
+
+/** The longest ray, in tile pixels, a print asks of sky view and openness
+ *  (the panel's own limit is 32): past it a tile costs too much. */
+export const PRINT_MAX_RAY_PX = 256
+
+/** The address of a relief mode's tiles, for tiles `zoomShift` zooms deeper
+ *  than the screen's. Sky view, openness, local dominance and the local
+ *  relief model's pyramid count their radius in pixels of their own tile: a zoom deeper, the same count covers half the ground, and
+ *  the poster would show finer forms than the screen (a 16 px LRM that
+ *  brings out a 100 m mound on screen would bring out 25 m bumps on an A2 at
+ *  300 dpi). The radius is scaled so that it covers the same ground:
+ *  doubled per zoom, or one pyramid level more for the LRM. Radii in metres
+ *  (the Gaussian LRM) and every other address are returned as they are. The
+ *  shadow tiles too: their protocol drops a request whose light or radius is
+ *  not the live map's (lib/shadow-protocol.ts), a scaled one would never
+ *  come back; their reach on a print is their own, in tile pixels. */
+export function printModeAddress(address: string, zoomShift: number): string {
+  const shift = Math.round(zoomShift)
+  if (!shift) return address
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(address)?.[1]?.toLowerCase()
+  const scaled = (px: string, max: number) => String(Math.max(1, Math.min(max, Math.round(Number(px) * 2 ** shift))))
+  const param = (name: string, max: number) => (text: string) =>
+    text.replace(new RegExp(`([?&]${name}=)(\\d+)(?=&|$)`), (_, key: string, px: string) => key + scaled(px, max))
+  switch (scheme) {
+    case "svf": case "openness": return param("r", PRINT_MAX_RAY_PX)(address)
+    case "local-dominance": return param("rmax", 1024)(param("rmin", 512)(address))
+    // Pyramid levels up: one more per zoom, at most the 256 px tile's own width.
+    case "lrm": return address.replace(/([?&]k=)(\d+)(?=&|$)/, (_, key: string, k: string) => key + Math.max(1, Math.min(8, Number(k) + shift)))
+    default: return address
+  }
+}
+
 // ---------------------------------------------------------- the tiles needed
 
 export interface TileSourceNeed {

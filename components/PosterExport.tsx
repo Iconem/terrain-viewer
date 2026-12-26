@@ -33,11 +33,11 @@ import { sanitizeExportName, defaultExportName } from "@/lib/export-names"
 import { track } from "@/lib/analytics"
 import {
   EARTH_CIRCUMFERENCE_M, MANY_TILES, PAPER_SIZES, POSTER_STYLES, clampFrame, formatScale, frameCorners, frameFromCorners, frameGroundWidthM, latFromMercatorY,
-  lngFromMercatorX, mapScale, mercatorX, mercatorY, paperMm, paperPixels, posterLayout, posterPieces, reshapeFrame, tileNeedText,
+  lngFromMercatorX, mapScale, mercatorX, mercatorY, paperMm, paperPixels, posterLayout, posterPieces, posterUndrawnNames, reshapeFrame, tileNeedText,
   type PaperId, type PosterDpi, type PosterFormat, type PosterFrame, type PosterOrientation, type PosterStyle, type PosterView, type Rect,
 } from "@/lib/poster"
 import {
-  DEFAULT_POSTER_OPTIONS, maxPieceCanvasPx, pictureAspect, picturePrintWidthMm, posterCredits, posterFile, posterTileNeeds, renderPoster, seenHasNoScale,
+  DEFAULT_POSTER_OPTIONS, maxPieceCanvasPx, pictureAspect, picturePrintWidthMm, posterCredits, posterFile, posterTileNeeds, posterUndrawnLayers, renderPoster, seenHasNoScale,
   type PosterOptions, type PosterTarget,
 } from "@/lib/poster-render"
 import { riverRemTrendExtent } from "@/lib/river-rem-protocol"
@@ -280,6 +280,9 @@ export function PosterExport({ mapRef, place, tilted, terrainSourceId, imagery, 
     : map.getZoom() + Math.log2(picture.width / pieces.pixelRatio / target.frameCss.width)
   const needs = map && target ? posterTileNeeds(map, target, picture, options.dpi) : []
   const tileTotal = needs.reduce((n, need) => n + need.tiles, 0)
+  // Layers the app draws with WebGL code of its own that cannot be copied to
+  // the print map (3D landmarks, the Allmaps warp): named, not silently missing.
+  const undrawn = map ? posterUndrawnNames(posterUndrawnLayers(map)) : []
   // The REM's reference surface is one grid for the area the river was found
   // in: a frame past it reads the grid's edge, a wrong REM.
   const remOutside = useMemo(() => {
@@ -424,6 +427,9 @@ export function PosterExport({ mapRef, place, tilted, terrainSourceId, imagery, 
               )}
               {remOutside && (
                 <p className="flex gap-1 font-medium text-amber-700 dark:text-amber-400" data-poster-rem-outside><TriangleAlert className="mt-px h-3 w-3 shrink-0" /><span className="min-w-0">The frame goes past the area the REM was computed for: beyond it the heights above the river are wrong. Bring the frame back into the view the river was found in.</span></p>
+              )}
+              {undrawn.length > 0 && (
+                <p className="flex gap-1 font-medium text-amber-700 dark:text-amber-400" data-poster-note data-poster-undrawn><TriangleAlert className="mt-px h-3 w-3 shrink-0" /><span className="min-w-0 break-words">Not drawn on a poster: {undrawn.join("; ")}. The rest of the view is.</span></p>
               )}
               <p className="break-words">Credits: {credits || "none stated by the sources shown"}</p>
               <p>{seen ? "Move, tilt and turn the map: the frame stays on the screen." : tilted ? "Top-down, north up, without the terrain mesh, whatever the view's tilt: pick As seen for the view as it is." : "Drawn top-down, north up."} {split ? "Of the views shown, it is view A that is drawn, at the print's own zoom." : "It shows the view's layers at the print's own zoom."}</p>

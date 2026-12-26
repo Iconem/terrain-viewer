@@ -23,7 +23,7 @@ import { drawnCredits } from "./stated-credit"
 import {
   CHUNK_MARGIN_PX, MAX_PIECE_CANVAS_PX, POSTER_MADE_WITH, buildPosterExif, buildPosterPdf, creditsText, formatCoordinates, formatScale,
   frameCenter, frameGroundWidthM, jpegWithMetadata, mapScale, niceScaleBar, paperMm, paperPixels, pngWithMetadata, posterLayout, posterPdfInfo,
-  posterPngText, posterRenderPlan, posterSeenPlan, seenHorizon, tileSourceNeed, PAPER_SIZES, EARTH_CIRCUMFERENCE_M,
+  posterCustomLayerPlan, posterPngText, posterRenderPlan, posterSeenPlan, printModeAddress, rasterTileZoom, seenHorizon, tileSourceNeed, PAPER_SIZES, EARTH_CIRCUMFERENCE_M,
   type PaperId, type PosterDpi, type PosterFormat, type PosterFrame, type PosterLayout, type PosterMetadata, type PosterOrientation,
   type PosterStyle, type PosterView, type Rect, type Size, type TileSourceNeed,
 } from "./poster"
@@ -159,9 +159,10 @@ const isComputed = (id: string, source: { tiles?: string[]; url?: string }) => {
  *  the map are deeper tiles from the server: about one texel per printed
  *  pixel, so a quarter of the source's size at 300 dpi (128 px for a DEM,
  *  64 px for 256 px imagery: sixteen times the screen's tiles for the same
- *  ground, which is what 300 dpi is). Computed tiles go half as deep: each costs a computation,
- *  and a radius counted in tile pixels (sky view, openness, LRM) then stays
- *  closer to what the screen shows. */
+ *  ground, which is what 300 dpi is). Computed tiles go half as deep: each
+ *  costs a computation, and a radius counted in tile pixels (sky view,
+ *  openness, LRM), which the print scales to cover the same ground
+ *  (printModeAddress), then costs half as much. */
 function printTileSize(id: string, source: RasterLike, tileDivisor: number): number {
   const size = source.tileSize ?? 512
   const divisor = isComputed(id, source) ? Math.max(1, tileDivisor / 2) : tileDivisor
@@ -183,13 +184,15 @@ export function maxPieceCanvasPx(live: maplibregl.Map): number {
 }
 
 /** The live map's style, made for the print: raster tiles sized for the
- *  print's pixel density, no custom (WebGL) layers, which belong to the live
- *  map's context, Mercator. Top-down, the terrain mesh and the sky go; as
+ *  print's pixel density, the relief modes' pixel radii scaled to the print's
+ *  tile zoom (printModeAddress), no custom (WebGL) layers, which belong to the live
+ *  map's context (addCustomLayers puts copies of the printable ones back),
+ *  Mercator. Top-down, the terrain mesh and the sky go; as
  *  seen, they stay, the sky's own colours made transparent: MapLibre places
  *  its sky from the canvas' centre, which is wrong for an off-axis piece, so
  *  the sheet's sky is painted under the pieces (paintSky) and only the fog
  *  the sky puts on far terrain is left to MapLibre. */
-function printStyle(live: maplibregl.Map, tileDivisor: number, seen: boolean): maplibregl.StyleSpecification {
+function printStyle(live: maplibregl.Map, tileDivisor: number, seen: boolean, printZoom: number): maplibregl.StyleSpecification {
   const style = live.getStyle()
   const layerSources = new Set(style.layers.map((layer) => (layer as { source?: string }).source))
   const sources: maplibregl.StyleSpecification["sources"] = {}
@@ -197,7 +200,12 @@ function printStyle(live: maplibregl.Map, tileDivisor: number, seen: boolean): m
     if (source.type !== "raster" && source.type !== "raster-dem") { sources[id] = source; continue }
     // The DEM that only carries the terrain mesh keeps the tiles the live map already has.
     if (seen && id === style.terrain?.source && !layerSources.has(id)) { sources[id] = source; continue }
-    sources[id] = { ...source, tileSize: printTileSize(id, source, tileDivisor) }
+    const tileSize = printTileSize(id, source, tileDivisor)
+    // A radius counted in pixels of the mode's own tiles (sky view, openness,
+    // local dominance, the LRM's pyramid) is scaled by how
+    // much deeper the print's tiles are, to cover the ground it covers on screen.
+    const deeper = rasterTileZoom(printZoom, tileSize, source.minzoom, source.maxzoom) - rasterTileZoom(live.getZoom(), source.tileSize ?? 512, source.minzoom, source.maxzoom)
+    sources[id] = { ...source, tileSize, ...(source.tiles ? { tiles: source.tiles.map((address) => printModeAddress(address, deeper)) } : {}) }
   }
   const layers = style.layers
     .filter((layer) => (layer.type as string) !== "custom")
@@ -210,6 +218,71 @@ function printStyle(live: maplibregl.Map, tileDivisor: number, seen: boolean): m
   }
   return print
 }
+
+// ------------------------------------------- layers drawn by the app's WebGL
+
+/** A custom layer that can be drawn on a poster: it hands a copy of itself
+ *  for the print map (its programs and textures belong to one WebGL context)
+ *  and says while the tiles it fetches by itself are still on their way,
+ *  which MapLibre's idle event does not know. The live Phong, Matcap and
+ *  terrain shadow layers are (lib/live-dem-gl-layer.ts, lib/shadow-live-gl-layer.ts). */
+export interface PosterPrintableLayer {
+  posterClone(): maplibregl.CustomLayerInterface & { posterBusy?: () => boolean }
+}
+
+const customImplementation = (map: maplibregl.Map, id: string): (Partial<PosterPrintableLayer> & object) | null => {
+  try {
+    const layer = map.getLayer(id) as unknown as { type?: string; implementation?: object } | undefined
+    if (!layer || layer.type !== "custom") return null
+    return (layer.implementation ?? layer) as Partial<PosterPrintableLayer> & object
+  } catch {
+    return null
+  }
+}
+
+/** The live map's custom layers: which the print copies and under which
+ *  layer, which it leaves out. */
+export function posterCustomLayers(live: maplibregl.Map) {
+  let order: string[] = []
+  try { order = live.getLayersOrder() } catch { /* no style yet */ }
+  const hidden = (id: string) => { try { return live.getLayoutProperty(id, "visibility") === "none" } catch { return false } }
+  return posterCustomLayerPlan(order.filter((id) => !hidden(id)).map((id) => {
+    const implementation = customImplementation(live, id)
+    return { id, custom: !!implementation, printable: typeof implementation?.posterClone === "function" }
+  }))
+}
+
+/** The ids of the layers of the live map a poster leaves out (drawn by WebGL
+ *  code that cannot be copied to the print map): the panel names them. */
+export function posterUndrawnLayers(live: maplibregl.Map): string[] {
+  return posterCustomLayers(live).skipped
+}
+
+/** Copies the live map's printable custom layers into the print map, each
+ *  under the layer it sits under on screen. Returns the copies. */
+function addCustomLayers(live: maplibregl.Map, print: maplibregl.Map): { posterBusy?: () => boolean }[] {
+  const copies: { posterBusy?: () => boolean }[] = []
+  for (const { id, before } of posterCustomLayers(live).add) {
+    const implementation = customImplementation(live, id)
+    if (!implementation?.posterClone || print.getLayer(id)) continue
+    const copy = implementation.posterClone()
+    print.addLayer(copy, before && print.getLayer(before) ? before : undefined)
+    copies.push(copy)
+  }
+  return copies
+}
+
+/** Resolves once none of the copied layers is fetching (true), or after
+ *  `timeoutMs` (false). */
+const customLayersSettled = (layers: { posterBusy?: () => boolean }[], timeoutMs: number, signal?: AbortSignal) => new Promise<boolean>((resolve, reject) => {
+  const busy = () => layers.some((layer) => layer.posterBusy?.())
+  if (!busy()) { resolve(true); return }
+  const started = performance.now()
+  const poll = setInterval(() => {
+    if (signal?.aborted) { clearInterval(poll); reject(abortError()); return }
+    if (!busy()) { clearInterval(poll); resolve(true) } else if (performance.now() - started > timeoutMs) { clearInterval(poll); resolve(false) }
+  }, 100)
+})
 
 // --------------------------------------------------------- the tiles needed
 
@@ -403,7 +476,7 @@ async function renderMapInto(
       }
     map = new maplibregl.Map({
       container,
-      style: printStyle(live, plan.tileDivisor, !!seen),
+      style: printStyle(live, plan.tileDivisor, !!seen, topdown ? topdown.zoom : live.getZoom() + seen!.zoomDelta),
       ...camera,
       minZoom: -2, maxZoom: 24,
       interactive: false, attributionControl: false,
@@ -424,8 +497,11 @@ async function renderMapInto(
       const image = live.getImage(e.id)
       if (image && !offscreen.hasImage(e.id)) offscreen.addImage(e.id, image.data, { pixelRatio: image.pixelRatio, sdf: image.sdf })
     })
+    // The layers the app draws with its own WebGL code (live Phong, Matcap,
+    // shadows) are not in the style: copies of them, at the same place.
+    await styleLoaded(offscreen, signal)
+    const customLayers = addCustomLayers(live, offscreen)
     if (seen) {
-      await styleLoaded(offscreen, signal)
       offscreen.setVerticalFieldOfView(seen.fov)
       const sky = live.getSky() as maplibregl.SkySpecification | undefined
       const blend = typeof sky?.["sky-horizon-blend"] === "number" ? sky["sky-horizon-blend"] : 0.8
@@ -445,11 +521,24 @@ async function renderMapInto(
         }
       }
       const onTiles = (tiles: TileProgress) => onProgress(i, pieces.length, tiles)
-      let complete = await waitForIdle(offscreen, CHUNK_TIMEOUT_MS, signal, onTiles)
+      // The map at rest, then the tiles the copied layers fetch by themselves,
+      // then the map again (their arrival asks for a repaint, and a frame may
+      // ask for more: a shadow's far field), until both are at rest.
+      const settle = async () => {
+        const started = performance.now()
+        let done = await waitForIdle(offscreen, CHUNK_TIMEOUT_MS, signal, onTiles)
+        for (let round = 0; done && round < 40 && customLayers.some((layer) => layer.posterBusy?.()); round++) {
+          const left = CHUNK_TIMEOUT_MS - (performance.now() - started)
+          if (left <= 0 || !(await customLayersSettled(customLayers, left, signal))) return false
+          done = await waitForIdle(offscreen, CHUNK_TIMEOUT_MS, signal, onTiles)
+        }
+        return done && !customLayers.some((layer) => layer.posterBusy?.())
+      }
+      let complete = await settle()
       // The shift must still be there when the piece is read; put back and drawn again if not.
       if (seen && !hasCentreOfPerspective(offscreen, seen.pieces[i].offset)) {
         if (!setCentreOfPerspective(offscreen, seen.pieces[i].offset)) throw new Error("The view cannot be drawn as seen with this version of the map library (its centre of perspective cannot be moved): draw top-down.")
-        complete = await waitForIdle(offscreen, CHUNK_TIMEOUT_MS, signal, onTiles)
+        complete = await settle()
       }
       if (!complete) incomplete++
       const canvas = offscreen.getCanvas()
