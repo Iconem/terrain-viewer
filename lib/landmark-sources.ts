@@ -1,4 +1,4 @@
-// The Landmarks' 3D models, from several open catalogs merged in one. The maplibre-landmarks
+// The Landmarks' 3D models, from four open catalogs merged in one. The maplibre-landmarks
 // library reads one catalog in the Open Landmarks format: a catalogue, then one small file of
 // models per zoom 12 tile. Two LandmarksLayers would both wrap the paint of the same walls, so
 // there is one layer, given a `fetch` (landmarksFetch) that answers an address of its own with
@@ -33,7 +33,12 @@ export interface LandmarkSource { id: LandmarkSourceId; name: string; url: strin
  *  the only one with reviewed models. Barrelman before Codriver: side by side on six places (2026-12-16) its models looked
  *  better or as good nearly everywhere (the Colosseum's arches, the spires of Cologne, the colors of
  *  Tower Bridge; Codriver's Shard is the better one), they are lighter (2,300 triangles at the
- *  median against 6,000 far and 18,500 near), and their outlines are the very buildings replaced. */
+ *  median against 6,000 far and 18,500 near), and their outlines are the very buildings replaced.
+ *  OpenCities third (five places side by side, 2026-12-26): hand-made and the finest up close on
+ *  St Paul's and the Elizabeth Tower, behind Barrelman on the Colosseum and Tokyo Tower, ahead of
+ *  Codriver on the Colosseum and St Paul's and level on the Gherkin. Not above Barrelman: a detailed
+ *  model is 136 KB at the median against 30, and it is a copy of one day where the two above are
+ *  read live. 95 of its 167 models are drawn when all four are on. */
 export const LANDMARK_SOURCES: readonly LandmarkSource[] = [
   { id: "open", name: "Open Landmarks", url: "https://open-landmarks.benmaps.fr/", licence: "CC BY 4.0", licenceUrl: "https://open-landmarks.benmaps.fr/licenses/", about: "88 models, mostly Paris, then San Francisco and London", page: "Gallery of the models" },
   { id: "barrelman", name: "Barrelman Landmarks", url: "https://landmarks.barrelman.dev/", licence: "CC0", licenceUrl: "https://creativecommons.org/publicdomain/zero/1.0/", about: "over 3,100 models, three quarters of them in North America", page: "Map and viewer of the models" },

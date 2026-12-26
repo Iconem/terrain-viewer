@@ -1,6 +1,6 @@
 ---
 name: landmark-model-sources
-description: Landmark models merged from Open Landmarks, Barrelman and Codriver (lib/landmark-sources.ts, 2026-12-16) - how the merge, the outlines and the credit work, how to rebuild the index, and the catalogs not used yet (ImmersiveMap, LoD3 cities)
+description: Landmark models merged from Open Landmarks, Barrelman, OpenCities and Codriver (lib/landmark-sources.ts, 2026-12-16, OpenCities 2026-12-26) - how the merge, the outlines and the credit work, how to rebuild the index and the OpenCities pack, and the catalogs not used yet (ImmersiveMap, LoD3 cities)
 type: project
 ---
 
@@ -38,6 +38,27 @@ host (`landmarks.terrain-viewer.invalid`) with merged z12 cells. URL field `land
 - **Speed:** Barrelman is on GitHub Pages (`max-age=600`): files whose address holds a hash are fetched with `force-cache`. `warmLandmarks` asks for the
   lists while three.js loads. `shareInside` remembers its samples (the merge took 470 ms of central Paris, 118 after).
 - `maxResident` is 48 (library: 8): same frame rate over Midtown with 0, 8, 24 and 48 models.
+
+**OpenCities (fourth catalog, 2026-12-26):** github.com/william-wei-zhu/opencities, 167 hand-made models in 19 places, in a format of its own
+(light shape in `models/<id>.json`, detailed `near/<id>.bin` read by its `engine/near.ts`). URL value `opencities`.
+
+- **Converted, not read live:** `node scripts/build-landmarks-opencities.mjs [--repo <clone>]` (needs `meshoptimizer`, a dev dependency) writes
+  `public/landmarks/opencities.json` (58 KB) and `opencities.bin` (29 MB: every model as a gzipped, meshopt-packed GLB, one after the other).
+  Neither is tracked: `pnpm datasets:push public/landmarks/opencities.json public/landmarks/opencities.bin`, then commit the lock. Without
+  them the catalog is empty (a 404, or the page itself as on Vite's dev server), not an error.
+- **A model is a slice of the pack:** the list gives offset and length, `landmarksFetch` answers `…invalid/opencities/<hash>/<at>-<length>.glb`
+  with a Range request and gunzips it. The pack's hash is in the address (`?v=`), so an old cached slice is never read from a new pack. A server
+  that ignores Range sends the whole 29 MB once (kept in memory): check the desktop build before shipping the pack in it.
+- **Positions must stay 32-bit floats:** the library's Grounding writes the footing's corners back (`setXYZ`) to follow the terrain, which a
+  quantized integer attribute would truncate. Meshopt's exponential filter keeps floats and packs them like integers. Colors on 8 bits, linear:
+  16 bits doubled the pack (60 MB without meshopt, 40 with 16-bit colors, 29 now).
+- **Outlines:** the OSM buildings named by `building` and `replaces`, one Overpass question kept in `.cache/landmarks-opencities/overpass.json`
+  (365 elements; `--refresh` asks again); a wing (`partly`), a bridge (`road`) or a node gets the model's own outline, as Codriver.
+- **Licences:** places ODbL 1.0; models MIT 86, ODbL 57, CC BY 4.0 24 (the script lists any other value and leaves it out). The credit of a
+  model is the entry of its place's `sources` that its `source` starts with, else its author.
+- **Rank: third**, after Barrelman, before Codriver (five places side by side; see the comment on `LANDMARK_SOURCES`). 95 of 167 drawn with all four.
+- **A "lit" surface is not emissive:** with an emissive factor OpenCities' Tokyo Tower came out pale pink by day.
+- Overture keeps a dark red box under Tokyo Tower with Barrelman's model as with this one: not the conversion.
 
 **Not in the app:**
 

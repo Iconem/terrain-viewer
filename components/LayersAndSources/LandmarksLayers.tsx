@@ -1,7 +1,7 @@
 // Landmarks: the maplibre-landmarks library (MIT, github.com/am2222/maplibre-landmarks),
 // three.js custom layers drawn in MapLibre's own WebGL context. Three of its layers:
-//   - Landmark models, from three open catalogs merged in one (Open Landmarks, Codriver,
-//     Barrelman Landmarks: lib/landmark-sources.ts), shown from zoom 15, the nearest
+//   - Landmark models, from four open catalogs merged in one (Open Landmarks, Barrelman
+//     Landmarks, OpenCities, Codriver: lib/landmark-sources.ts), shown from zoom 15, the nearest
 //     MODELS_IN_VIEW to the center of the view, each hiding the Overture walls under its outline.
 //   - Buildings: Overture's buildings extruded here (two fill-extrusion layers, buildings
 //     and building parts) with the library's RoofsLayer on top: gabled, hipped, dome …

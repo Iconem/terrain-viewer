@@ -189,7 +189,7 @@ async function withSite(files: { list?: unknown; pack?: Uint8Array } | "page", r
     if (input === "/landmarks/opencities.json") return files.list ? Response.json(files.list) : new Response("", { status: 404 })
     if (input.startsWith("/landmarks/opencities.bin") && files.pack) {
       const [, from, to] = /bytes=(\d+)-(\d+)/.exec(range ?? "") ?? []
-      return ranges && from ? new Response(files.pack.slice(Number(from), Number(to) + 1), { status: 206 }) : new Response(files.pack)
+      return ranges && from ? new Response(files.pack.slice(Number(from), Number(to) + 1) as BodyInit, { status: 206 }) : new Response(files.pack as BodyInit)
     }
     return new Response("", { status: 404 })
   }) as typeof fetch
