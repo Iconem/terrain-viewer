@@ -132,4 +132,4 @@ document.getElementById("bench")!.addEventListener("click", async () => {
   results.replaceChildren(renderRows(rows))
 })
 
-Object.assign(window, { __demo: { map, relief, shadow, dem, runBenchmark, renderRows, screen, pan, gpuStats, gpuLevelCache, setGpuLevelCacheBytes, support, setWebgl2Readback, webgl2Context, webgpuDevice, reliefTile } })
+Object.assign(window, { __demo: { maplibregl, map, relief, shadow, dem, runBenchmark, renderRows, screen, pan, gpuStats, gpuLevelCache, setGpuLevelCacheBytes, support, setWebgl2Readback, webgl2Context, webgpuDevice, reliefTile } })

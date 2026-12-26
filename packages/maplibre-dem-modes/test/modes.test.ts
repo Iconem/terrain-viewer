@@ -40,11 +40,16 @@ function pixelSizeM(z: number, y: number): number {
   return (2 * Math.PI * 6378137 * Math.cos(lat)) / (N * 2 ** z)
 }
 /** Heights from a function of the pixel's column and row in the world at zoom Z. */
-function demOf(height: (col: number, row: number) => number) {
+function demOf(height: (col: number, row: number) => number, network = false) {
   let fetched = 0
   const core = createDemCore({
-    loadTile: async (url) => {
+    loadTile: async (url, signal) => {
       fetched++
+      // As `fetch`: an answer in a later task, a rejection when cancelled.
+      if (network) {
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        if (signal.aborted) throw new DOMException("Aborted", "AbortError")
+      }
       const [z, x, y] = url.split("/").slice(-3).map(Number)
       const step = 2 ** (Z - z) // an ancestor's pixel covers `step` pixels of zoom Z
       const data = new Uint8ClampedArray(N * N * 4)
@@ -111,7 +116,7 @@ test("analysisMode: slope of a plane, as tiles and under a point", async () => {
   assert.equal(protocols.size, 0)
 })
 
-test("set: a new tile address, the old one refused, the elevation not fetched again", async () => {
+test("set: a new tile address, the old one answers the new options, the elevation not fetched again", async () => {
   const { dem, fetched } = demOf((col, row) => 500 + 3 * col + 2 * row)
   const { maplibregl, request } = fakeMapLibre()
   const mode = analysisMode(maplibregl, dem, { type: "slope" })
@@ -132,7 +137,9 @@ test("set: a new tile address, the old one refused, the elevation not fetched ag
   assert.deepEqual(given, [[second]])
   assert.equal(mode.options.type, "aspect")
   assert.equal(mode.measure?.unit, "degrees clockwise from north")
-  await assert.rejects(request(first, Z, X, Y), { name: "AbortError" })
+  // The old address is not refused (MapLibre would take the tile as failed):
+  // it answers the tile of the options of now.
+  assert.deepEqual(await request(first, Z, X, Y), await request(second, Z, X, Y))
 
   // Downhill is to the north-west: the bearing of (-3 east, +2 north).
   const want = (Math.atan2(-3, 2) * 180) / Math.PI + 360
@@ -140,6 +147,80 @@ test("set: a new tile address, the old one refused, the elevation not fetched ag
   await request(second, Z, X, Y)
   assert.equal(fetched(), afterFirst, "decoded tiles are kept by the core")
   mode.remove()
+})
+
+// MapLibre asks a tile again at each `set` without cancelling the request it
+// already has for it. The older request must not be refused: a raster-dem
+// tile refused once drops the newer answer, and at the next `set` stays
+// "loading" for good (seen in the demo, 2026-12-26).
+test("set while a tile is being computed: the request not cancelled gets the tile of the new options", async () => {
+  const { dem } = demOf((col, row) => 500 + 3 * col + 2 * row)
+  const { maplibregl, protocols, request } = fakeMapLibre()
+  const computed: number[] = []
+  const mode = analysisMode(maplibregl, dem, { type: "slope", onTile: () => computed.push(1) })
+  const handler = protocols.get(mode.scheme)!
+  const url = (template: string) => template.replace("{z}", String(Z)).replace("{x}", String(X)).replace("{y}", String(Y))
+  const pixelsOf = async (answer: Promise<{ data: TileImage }>) => (await answer as unknown as { data: FakeBitmap }).data.data
+
+  // In flight under the first options, and not cancelled by the map.
+  const older = handler({ url: url(mode.source.tiles[0]) }, new AbortController())
+  mode.set({ type: "aspect" })
+  // The request MapLibre adds for the same tile, and a third one it does cancel.
+  const newer = handler({ url: url(mode.source.tiles[0]) }, new AbortController())
+  const cancelled = new AbortController()
+  const dropped = handler({ url: url(mode.source.tiles[0]) }, cancelled)
+  cancelled.abort()
+
+  const [a, b] = await Promise.all([pixelsOf(older), pixelsOf(newer)])
+  await assert.rejects(dropped, { name: "AbortError" })
+  assert.deepEqual(a, b, "both requests of the tile carry the same pixels")
+  // Those of the new options: aspect, not slope.
+  const p = (32 * N + 32) * 4
+  close(terrariumToElevation(a[p], a[p + 1], a[p + 2]), (Math.atan2(-3, 2) * 180) / Math.PI + 360, 0.05, "aspect")
+  assert.equal(computed.length, 1, "computed once for the two requests, the replaced options not at all")
+
+  // Options changed twice while a request waits: it still ends, on the last.
+  const waiting = handler({ url: url(mode.source.tiles[0]) }, new AbortController())
+  mode.set({ type: "slope" })
+  mode.set({ type: "aspect" })
+  assert.deepEqual(await pixelsOf(waiting), a)
+
+  // Every request of a tile cancelled: the computation is stopped, and a
+  // request that comes after starts it again and is answered.
+  const first = new AbortController()
+  const gone = handler({ url: url(mode.source.tiles[0]) }, first)
+  first.abort()
+  await assert.rejects(gone, { name: "AbortError" })
+  assert.deepEqual(await request(mode.source.tiles[0], Z, X, Y), a)
+  mode.remove()
+})
+
+test("a pan: a tile cancelled and its neighbour asked in the same instant reads the whole border", async () => {
+  // Rises to the east, so a border made of the tile's own edge is not the neighbours'.
+  const { dem, fetched } = demOf((col) => 1000 + 8 * col, true)
+  const { maplibregl, protocols, request } = fakeMapLibre()
+  const mode = analysisMode(maplibregl, dem, { type: "slope" })
+  const handler = protocols.get(mode.scheme)!
+  const at = (x: number) => mode.source.tiles[0].replace("{z}", String(Z)).replace("{x}", String(x)).replace("{y}", String(Y))
+  // A tile is asked (its nine elevation tiles start loading), then cancelled
+  // as the map moves, and the tile next to it, which shares six of them, is
+  // asked before anything else runs.
+  const leaving = new AbortController()
+  const left = handler({ url: at(X) }, leaving)
+  leaving.abort()
+  const stayed = handler({ url: at(X + 1) }, new AbortController())
+  await assert.rejects(left, { name: "AbortError" })
+  const pixels = (await stayed as unknown as { data: FakeBitmap }).data.data
+  // The same tile asked alone, at rest.
+  const calm = demOf((col) => 1000 + 8 * col)
+  const calmMode = analysisMode(maplibregl, calm.dem, { type: "slope" })
+  assert.deepEqual(pixels, await request(calmMode.source.tiles[0], Z, X + 1, Y))
+  // The six shared tiles were stopped with the first tile and read again.
+  assert.equal(fetched(), 9 + 9)
+  // And a tile read whole is kept: asked again, nothing is fetched.
+  await request(mode.source.tiles[0].replace("1/", "9/"), Z, X + 1, Y)
+  assert.equal(fetched(), 18)
+  mode.remove(); calmMode.remove()
 })
 
 test("ramp and colored tiles", async () => {
