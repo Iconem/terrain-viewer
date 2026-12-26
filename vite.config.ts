@@ -193,7 +193,9 @@ return {
     // visualization mode toggled later); without listing them here Vite
     // bundles them on that first toggle and reloads the page mid-session
     // ("new dependencies optimized"), which also broke screencast takes.
-    include: ['vite-plugin-node-polyfills/shims/buffer', 'vite-plugin-node-polyfills/shims/global', 'vite-plugin-node-polyfills/shims/process'],
+    // maplibre-contour is first imported by the contour worker's script
+    // (lib/contour-worker-entry.js), found only when contours start: same reload.
+    include: ['vite-plugin-node-polyfills/shims/buffer', 'vite-plugin-node-polyfills/shims/global', 'vite-plugin-node-polyfills/shims/process', 'maplibre-contour'],
   },
   ssr: {
     noExternal: ['@loaders.gl/geopackage', '@loaders.gl/core'],

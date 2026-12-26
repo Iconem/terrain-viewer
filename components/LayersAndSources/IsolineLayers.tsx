@@ -69,7 +69,10 @@ export const IsolineLayers = memo(({
     const url = buildIsobandProtocolUrl(measureDem.template, measureDem.encoding, measureDem.tileSize, value * scale, { smooth: s })
     return (
       <>
-      <Source id="isoline-band-source" key={`isoline-band-${measureDem.template}`} type="vector" tiles={[url]} maxzoom={maxzoom}>
+      {/* maxzoom in the keys: it follows the place (the source's probed
+          ceiling), and a mounted <Source> cannot take a new one ("Unable to
+          update <Source> prop: maxzoom", and the old ceiling stayed). */}
+      <Source id="isoline-band-source" key={`isoline-band-${measureDem.template}-z${maxzoom}`} type="vector" tiles={[url]} maxzoom={maxzoom}>
         {fill && (
           <Layer beforeId={LAYER_SLOTS.CONTOURS} id="isoline-fill" type="fill" source="isoline-band-source" source-layer="isoband"
             paint={{ "fill-color": color, "fill-opacity": fillOpacity, "fill-antialias": false }} />
@@ -86,7 +89,7 @@ export const IsolineLayers = memo(({
         // wiggle and speck of the full-resolution slope (whose teeth
         // pointed every which way). A tooth every 28 px, hanging off the
         // steep side of the ring.
-        <Source id="isoline-cliff-source" key={`isoline-cliff-${measureDem.template}`} type="vector" tiles={[buildIsobandProtocolUrl(measureDem.template, measureDem.encoding, measureDem.tileSize, value * scale, { smooth: Math.max(4, s), minLength: 40 })]} maxzoom={maxzoom}>
+        <Source id="isoline-cliff-source" key={`isoline-cliff-${measureDem.template}-z${maxzoom}`} type="vector" tiles={[buildIsobandProtocolUrl(measureDem.template, measureDem.encoding, measureDem.tileSize, value * scale, { smooth: Math.max(4, s), minLength: 40 })]} maxzoom={maxzoom}>
           <Layer beforeId={LAYER_SLOTS.CONTOURS} id="isoline-cliff-line" type="line" source="isoline-cliff-source" source-layer="isoline"
             layout={{ "line-join": "round", "line-cap": "round" }}
             paint={{ "line-color": color, "line-width": weight + 0.5, "line-opacity": 0.95 }} />

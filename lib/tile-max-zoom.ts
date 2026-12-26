@@ -62,14 +62,29 @@ function tileUrl(template: string, z: number, x: number, y: number): string {
  *  for any reason, so a probe never mistakes "HEAD doesn't work here" for
  *  "no tile exists here". */
 async function tileExists(url: string): Promise<boolean> {
-  try {
-    const headRes = await fetch(url, { method: "HEAD" })
-    if (headRes.status !== 405 && headRes.status !== 501) return headRes.ok
-  } catch {
-    // fall through to GET below
+  const host = hostOf(url)
+  if (!NO_HEAD_HOSTS.has(host)) {
+    try {
+      const headRes = await fetch(url, { method: "HEAD" })
+      if (headRes.status !== 405 && headRes.status !== 501) return headRes.ok
+    } catch {
+      // fall through to GET below
+    }
+    // Refused once: not tried again on this host. The browser prints a CORS
+    // error for every refused HEAD, whatever the code does with it.
+    NO_HEAD_HOSTS.add(host)
   }
   const res = await fetch(url)
   return res.ok
+}
+
+/** Hosts whose tiles answer GET only. The AWS Terrain Tiles bucket allows
+ *  GET alone across origins, so a HEAD there is always a CORS error in the
+ *  console before the GET that works (seen on every load, 2026-12-26). Others
+ *  join the first time they refuse a HEAD. */
+const NO_HEAD_HOSTS = new Set<string>(["s3.amazonaws.com"])
+function hostOf(url: string): string {
+  try { return new URL(url).host } catch { return "" }
 }
 
 /** Highest zoom (≤ configuredMaxzoom) that actually has a tile at (lng, lat)

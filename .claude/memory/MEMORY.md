@@ -126,3 +126,4 @@
 - [Forest screening](forest-screening.md) — stats.json, metric LRM (wired everywhere since 2026-12-25), VAT preset, Mérimée and cadastre overlays, screen-forest.mjs (scores, not vetoes), the enclosure detectors and their measured hits and misses, the traps
 - [Poster export](poster-export.md) — why it was slow, MapLibre 6.13 gotchas of the offscreen map (off-axis pieces, lost shift, tile cover), tile classification, what is data and not a bug
 - [Forest screening](forest-screening.md) — stats.json, metric LRM (wired everywhere since 2026-12-25), VAT preset, Mérimée and cadastre overlays, screen-forest.mjs (scores, not vetoes), the enclosure detector (fitted score, 2026-12-26) and its measure on a ground truth of 110 places split into tuning and test, the traps
+- [Console noise](console-noise.md) — what was fixed on 2026-12-26 (sandboxed contours, split dependency list, center tile, HEAD probe, isoline maxzoom), what is left and why, how to reproduce
