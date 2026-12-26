@@ -272,7 +272,15 @@ export async function fetchDecodedTile(
   if (core.decodedTileLoader) return core.decodedTileLoader(url, encoding, signal)
   const cache = core.cache
   const cached = cacheGet(cache, url)
-  if (cached) {
+  // A fetch whose every waiting tile was cancelled has been stopped: it is
+  // about to answer null and leave the cache, but is still in it for the
+  // rest of this turn. A tile that asks now (a pan cancels tiles and asks
+  // their neighbours in the same instant) must not be given it: it would
+  // read "no tile there" for a tile the source has, and draw its border from
+  // its own edge, or fail as a tile with no centre (2026-12-26). It starts
+  // the fetch again. (A fetch that answered a tile before it could be
+  // stopped is a good one: it is no longer in sharedFetches.)
+  if (cached && !sharedFetches.get(cached)?.controller.signal.aborted) {
     joinSharedFetch(cached, signal)
     return cached
   }
@@ -340,7 +348,11 @@ export async function fetchDecodedTile(
   sharedFetches.set(promise, { controller, waiters: 0 })
   joinSharedFetch(promise, signal)
   cacheSet(core, url, promise)
-  promise.then((result) => { if (!result) cache.delete(url) })
+  // (Only its own entry: a stopped fetch may have been replaced meanwhile.)
+  promise.then((result) => {
+    if (result) sharedFetches.delete(promise)
+    else if (cache.get(url) === promise) cache.delete(url)
+  })
   return promise
 }
 

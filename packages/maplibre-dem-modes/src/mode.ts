@@ -127,21 +127,94 @@ export function createMode<O extends CommonModeOptions>(maplibregl: MapLibreProt
     return out
   }
 
+  // The tiles being computed under the options of now, by tile: every
+  // request of a tile waits on the one computation. It stops when all the
+  // requests waiting on it are cancelled.
+  interface Flight { promise: Promise<Uint8ClampedArray<ArrayBuffer>>; controller: AbortController; waiters: number }
+  const flights = new Map<string, Flight>()
+
+  function flightOf(key: string, z: number, x: number, y: number): Flight {
+    let flight = flights.get(key)
+    if (flight) return flight
+    const controller = new AbortController()
+    const started = performance.now()
+    const made = options
+    const promise = new Promise<Uint8ClampedArray<ArrayBuffer>>((resolve, reject) => {
+      // Stopped: the requests waiting are told at once, not when the tile
+      // function notices (a kernel in a worker runs to its end).
+      controller.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true })
+      compute(z, x, y, controller.signal).then((pixels) => {
+        if (controller.signal.aborted) return
+        made.onTile?.({ z, x, y, ms: performance.now() - started })
+        resolve(pixels as Uint8ClampedArray<ArrayBuffer>)
+      }, reject)
+    })
+    flight = { promise, controller, waiters: 0 }
+    flights.set(key, flight)
+    const mine = flight
+    const done = () => { if (flights.get(key) === mine) flights.delete(key) }
+    promise.then(done, done)
+    return flight
+  }
+
+  /** The tile under the options of now, for one request. */
+  async function currentTile(z: number, x: number, y: number, signal: AbortSignal): Promise<Uint8ClampedArray<ArrayBuffer>> {
+    const key = `${revision}/${z}/${x}/${y}`
+    const flight = flightOf(key, z, x, y)
+    flight.waiters++
+    const leave = () => {
+      if (--flight.waiters > 0) return
+      // No request wants it any more: stopped, and not given to a later one.
+      flight.controller.abort()
+      if (flights.get(key) === flight) flights.delete(key)
+    }
+    signal.addEventListener("abort", leave, { once: true })
+    try {
+      return await flight.promise
+    } finally {
+      signal.removeEventListener("abort", leave)
+    }
+  }
+
+  // A request is answered with the tile of the options of now, whatever the
+  // revision in its address, and is refused only when MapLibre cancelled it.
+  //
+  // Why: `set` makes MapLibre ask every tile on screen again, and for a tile
+  // still loading it starts the new request without cancelling the old one
+  // (it only forgets its AbortController). Two requests are then in flight for
+  // one tile, and the first to answer decides its state. This handler used to
+  // refuse the older one with an AbortError ("a tile of options since
+  // replaced"). MapLibre takes a refusal it did not ask for as a failed tile;
+  // a raster-dem tile that has drawn once then drops the newer answer (it only
+  // takes one while "expired" or "reloading") and stays failed, and at the
+  // next `set` is asked again as "loading", takes no answer at all, and
+  // stays "loading" for good: the map never comes to rest (2026-12-26). So
+  // both requests get the same pixels, those of the options of now, computed
+  // once: whichever answers first, the tile is right.
   maplibregl.addProtocol(scheme, async (params, abortController) => {
     const m = params.url.match(/:\/\/(\d+)\/(\d+)\/(-?\d+)\/(-?\d+)/)
     if (!m) throw new Error(`Invalid ${scheme} tile address: ${params.url}`)
-    const asked = Number(m[1])
-    const stale = () => abortController.signal.aborted || asked !== revision
-    // A tile of options since replaced: MapLibre does not always cancel it,
-    // and it must not be drawn over a newer one.
-    if (stale()) throw new DOMException("Aborted", "AbortError")
+    const signal = abortController.signal
     const z = Number(m[2]), x = Number(m[3]), y = Number(m[4])
-    const started = performance.now()
-    const pixels = await compute(z, x, y, abortController.signal)
-    options.onTile?.({ z, x, y, ms: performance.now() - started })
-    if (stale()) throw new DOMException("Aborted", "AbortError")
     const n = dem.tileSize
-    return { data: await toTileImage((painted() ? paint(pixels) : pixels) as Uint8ClampedArray<ArrayBuffer>, n, n) }
+    for (;;) {
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError")
+      const asked = revision
+      const paintNow = painted()
+      let pixels: Uint8ClampedArray<ArrayBuffer>
+      try {
+        pixels = await currentTile(z, x, y, signal)
+      } catch (error) {
+        if (signal.aborted) throw new DOMException("Aborted", "AbortError")
+        // The options changed under it (`set` stops what it replaces).
+        if (asked !== revision) continue
+        throw error
+      }
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError")
+      // The options changed meanwhile: the tile of the new ones.
+      if (asked !== revision) continue
+      return { data: await toTileImage((paintNow ? paint(pixels) : pixels) as Uint8ClampedArray<ArrayBuffer>, n, n) }
+    }
   })
 
   const mode: DemMode<O> = {
@@ -169,6 +242,10 @@ export function createMode<O extends CommonModeOptions>(maplibregl: MapLibreProt
       options = { ...options, ...changes }
       revision++
       recent.clear()
+      // What was being computed under the options before is stopped; the
+      // requests waiting on it get the tile of the new ones (see the handler).
+      for (const flight of flights.values()) flight.controller.abort()
+      flights.clear()
       for (const { map, id } of bound) {
         const source = map.getSource(id) as { setTiles?: (tiles: string[]) => void } | undefined
         source?.setTiles?.(tilesOf())
@@ -213,6 +290,8 @@ export function createMode<O extends CommonModeOptions>(maplibregl: MapLibreProt
     },
     remove() {
       maplibregl.removeProtocol(scheme)
+      for (const flight of flights.values()) flight.controller.abort()
+      flights.clear()
       bound.length = 0
       recent.clear()
     },

@@ -57,7 +57,7 @@ map.addLayer({ id: "shadow", type: "raster", source: "shadow", paint: { "raster-
 |---|---|
 | `source` | The source to add: `raster-dem` (Terrarium) for a measure, `raster` for a picture. Its tile address changes after each `set`. |
 | `addTo(map, id)` | Adds the source and remembers it, so that `set` refreshes it (`setTiles`). |
-| `set(options)` | Changes options. Tiles of the previous options still in flight are refused. |
+| `set(options)` | Changes options. What was being computed under the previous options is stopped, and a request MapLibre still has in flight for a tile is answered with the tile of the new options (it is refused only when MapLibre cancels it). |
 | `valueAt(lngLat, zoom?)` | A promise of the number under a point, in the measure's unit, from the tile at `zoom` (default: the DEM's `maxzoom`). For cast shadows: 1 in shadow, 0 lit. |
 | `measure` | `{ unit, range, scale, offset, ramp }`: a tile carries `(value - offset) × scale`. Null for normals, Phong, matcap and shadows. |
 | `ramp(name?, { min, max, reverse })` | A `color-relief-color` expression over the measure's range. Names: greys, viridis, magma, rdbu, burd (rdbu the other way), ylorrd. |
