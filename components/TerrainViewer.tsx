@@ -4010,8 +4010,12 @@ export function TerrainViewer() {
       }
     })
     return () => registerHostDownFix(null)
+    // One entry per possible view (VIEW_IDS), not per active one: a dependency
+    // list must keep its length, and the list of active views grows and
+    // shrinks with the split (React logged "The final argument passed to
+    // useEffect changed size between renders" on every split on and off).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeViewsKey, customTerrainSources, ...activeViewIds.map((side) => stateAny[sourceFieldName(side)])])
+  }, [activeViewsKey, customTerrainSources, ...VIEW_IDS.map((side) => stateAny[sourceFieldName(side)])])
 
   // The terrain picker's pre-flight fence reaches every active map through
   // this (lib/underzoom.ts's applyBoundedViewAll).
