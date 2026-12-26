@@ -54,6 +54,7 @@
 // from) — `getTerrainData()` resolves whatever DEM tile actually covers a
 // given tileID itself (including overzoom), so it doesn't need our tile
 // selection to match the terrain source's own tile pyramid.
+import { PhongLiveLayer as CurrentPhongLiveLayer } from "./phong-live-gl-layer"
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap, OverscaledTileID } from "maplibre-gl"
 import { createTileMesh } from "maplibre-gl"
 import { getTransform } from "./maplibre-internals"
@@ -579,6 +580,12 @@ export class PhongLiveLayer implements CustomLayerInterface {
   constructor(id: string, options: PhongLiveOptions) {
     this.id = id
     this.options = options
+  }
+
+  /** On a poster the current renderer draws this layer, with the same
+   *  options: it works on any map, terrain on or off (lib/poster-render.ts). */
+  posterClone() {
+    return new CurrentPhongLiveLayer(this.id, { ...this.options } as never)
   }
 
   /** Live parameter update — no remount, no tile refetch, just a repaint with

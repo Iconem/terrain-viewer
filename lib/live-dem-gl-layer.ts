@@ -248,6 +248,30 @@ export abstract class LiveDemGlLayer<O extends LiveDemOptions> implements Custom
   protected abstract drawPasses(gl: WebGL2RenderingContext, program: WebGLProgram, drawAll: () => void): void
   /** False while a resource the shading needs is still loading (draw nothing). */
   protected ready(_gl: WebGL2RenderingContext): boolean { return true }
+  /** True while a resource the shading needs is being fetched (posterBusy). */
+  protected resourceLoading(): boolean { return false }
+
+  /** A copy of this layer for another map (the poster's offscreen one): a
+   *  layer's programs and textures belong to one WebGL context. Same class,
+   *  same options as they are now. */
+  posterClone(): LiveDemGlLayer<O> {
+    const Layer = this.constructor as new (id: string, options: O) => LiveDemGlLayer<O>
+    return new Layer(this.id, { ...this.options })
+  }
+
+  /** Whether DEM tiles or a resource are still on their way: MapLibre's idle
+   *  event does not know about them, the poster waits on this. */
+  posterBusy(): boolean {
+    return this.pending.size > 0 || this.resourceLoading()
+  }
+
+  /** Device pixels per CSS pixel of the map this layer draws on: the map's
+   *  own (the screen's for the live map, the print's for a poster). */
+  private pixelRatio(): number {
+    const own = this.map?.getPixelRatio?.()
+    if (own && own > 0) return own
+    return typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1
+  }
 
   /** Read by MapLibre once per frame (see the header comment). */
   get terrainTileRevision(): number {
@@ -401,7 +425,7 @@ export abstract class LiveDemGlLayer<O extends LiveDemOptions> implements Custom
    *  the zoom is picked, as on the 2D path, for DEM texels ≈ device pixels. */
   private wantedTiles(t: TileXYZ, rttSize: number, qualityFactor: number): TileXYZ[] {
     const { tileSize, minzoom = 0, maxzoom = 22 } = this.options
-    const dpr = typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1
+    const dpr = this.pixelRatio()
     const depth = Math.min(MAX_CHILD_DEPTH, Math.max(0, Math.round(Math.log2((rttSize / qualityFactor) * dpr / tileSize))))
     const zL = Math.min(maxzoom, Math.max(minzoom, t.z + depth))
     if (zL - t.z > MAX_CHILD_DEPTH) return []
@@ -525,7 +549,7 @@ export abstract class LiveDemGlLayer<O extends LiveDemOptions> implements Custom
       // tileSize / dpr: one extra zoom level on hi-dpi screens so DEM texels
       // ≈ device pixels (user-approved 2026-08-20; never a fixed extra level,
       // see pruneTextures).
-      const dpr = typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1
+      const dpr = this.pixelRatio()
       const tileIDs = map.coveringTiles({
         tileSize: Math.max(1, Math.round(this.options.tileSize / dpr)),
         minzoom: this.options.minzoom,

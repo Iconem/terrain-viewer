@@ -35,6 +35,7 @@
 // blob of the matcap's center (its brightest region on most materials)
 // glued to the middle of the viewport, sliding with the camera instead of
 // the ground. That's the "weird fade-in at the center of the screen".
+import { MatcapLiveLayer as CurrentMatcapLiveLayer } from "./matcap-live-gl-layer"
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap, OverscaledTileID } from "maplibre-gl"
 import { createTileMesh } from "maplibre-gl"
 import { getTransform } from "./maplibre-internals"
@@ -337,6 +338,12 @@ export class MatcapLiveLayer implements CustomLayerInterface {
   constructor(id: string, options: MatcapLiveOptions) {
     this.id = id
     this.options = options
+  }
+
+  /** On a poster the current renderer draws this layer, with the same
+   *  options: it works on any map, terrain on or off (lib/poster-render.ts). */
+  posterClone() {
+    return new CurrentMatcapLiveLayer(this.id, { ...this.options } as never)
   }
 
   /** Live parameter update — no remount, no tile refetch/re-load, just a

@@ -362,6 +362,57 @@ export function seenHorizon(pitchDeg: number, plan: Pick<PosterSeenPlan, "pixelR
   }
 }
 
+// ------------------------------------------- layers drawn by the app's WebGL
+
+/** A layer of the live map, in drawing order (bottom first). */
+export interface LiveLayerInfo {
+  id: string
+  /** Drawn by the app's own WebGL code (a MapLibre custom layer): not part of the style the print copies. */
+  custom: boolean
+  /** A custom layer that can hand a copy of itself to the print map (posterClone). */
+  printable?: boolean
+}
+
+export interface PosterCustomLayerPlan {
+  /** The custom layers to copy into the print map, in the order to add them
+   *  (top first, so that each `before` is already there), each with the id of
+   *  the layer it sits under; undefined: on top of everything. */
+  add: { id: string; before: string | undefined }[]
+  /** The custom layers the print cannot draw. */
+  skipped: string[]
+}
+
+/** Where the live map's custom layers go in the print map: each printable
+ *  one under the same layer as on screen (the nearest layer above it that
+ *  the print holds), the others listed as left out. */
+export function posterCustomLayerPlan(order: readonly LiveLayerInfo[]): PosterCustomLayerPlan {
+  const add: PosterCustomLayerPlan["add"] = []
+  const skipped: string[] = []
+  let above: string | undefined
+  for (let i = order.length - 1; i >= 0; i--) {
+    const layer = order[i]
+    if (!layer.custom) { above = layer.id; continue }
+    if (!layer.printable) { skipped.unshift(layer.id); continue }
+    add.push({ id: layer.id, before: above })
+    above = layer.id
+  }
+  return { add, skipped }
+}
+
+/** What a reader calls a layer the poster leaves out, from its id; the same
+ *  name once for layers that go together (the 3D landmarks' three). */
+export function posterUndrawnNames(ids: readonly string[]): string[] {
+  const name = (id: string) =>
+    /^landmarks-/.test(id) ? "3D landmarks (models, buildings, trees)"
+    : /^overlay-basemap-/.test(id) ? "georeferenced map warped in the browser (Allmaps)"
+    : /building-shadows/.test(id) ? "building shadows"
+    : /^shadow-live/.test(id) ? "terrain shadows (live renderer)"
+    : /^phong-live/.test(id) ? "Phong lighting (live renderer)"
+    : /^matcap-live/.test(id) ? "Matcap (live renderer)"
+    : `layer “${id}”`
+  return [...new Set(ids.map(name))]
+}
+
 // ---------------------------------------------------------- the tiles needed
 
 export interface TileSourceNeed {

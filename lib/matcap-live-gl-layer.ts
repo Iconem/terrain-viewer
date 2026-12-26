@@ -145,6 +145,10 @@ export class MatcapLiveLayer extends LiveDemGlLayer<MatcapLiveOptions> {
     super.onRemove(map, gl)
   }
 
+  protected resourceLoading(): boolean {
+    return this.matcapTextureLoading || (this.options.matcapUrl !== this.matcapTextureUrl && !this.loggedMatcapError)
+  }
+
   /** Kicks off the material image load when the URL changed; nothing is
    *  drawn until the first image is in. */
   protected ready(gl: WebGL2RenderingContext): boolean {
