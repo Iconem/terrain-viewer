@@ -1,3 +1,22 @@
+# Changelog — Posters With Every Mode
+
+<!-- released: 2026-12-27T03:00 -->
+
+#### TL;DR
+
+- **Posters with every visualization mode**: the live Phong (three coloured lights included), Matcap, terrain shadows and building shadows now print; they were blank or missing. See the table in [Poster export](/docs/features/poster-export).
+- **Relief modes keep their ground size on a poster**: sky view, openness, local dominance and the relief model's radii follow the print's zoom.
+
+#### Details
+
+##### Changes
+
+- Poster: 3D landmark models and Allmaps warped maps cannot be printed; the panel says so.
+- Relief mode packages: a tile no longer stays loading for good when mode and position change in the same instant.
+- Relief core: a tile fetch stopped by a pan no longer reads as "no tile there" for the next asker.
+- GPU read-back: seven ways measured, none faster on a moving map; code unchanged. Figures in the performance page.
+- QGIS plugin 0.12.39: tile service of 2026-12-27 with the fetch fix.
+
 # Changelog — OpenCities Landmarks
 
 <!-- released: 2026-12-27T00:30 -->
