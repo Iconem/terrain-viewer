@@ -63,6 +63,8 @@ theme-editor/node_modules/
 public/vrt/
 # coverage footprints: on the dataset-indexes release too (datasets.lock.json, scripts/dataset-assets.mjs)
 public/coverage/*.geojson
+# OpenCities landmark models, converted (scripts/build-landmarks-opencities.mjs): on the dataset-indexes release
+public/landmarks/
 # the docs screenshots live on the docs-media release (docs/media.lock, scripts/docs-media.mjs)
 docs/public/screenshots/
 qgis-plugin/out/

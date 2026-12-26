@@ -10,6 +10,11 @@
 //     read live; its outlines are in lib/landmark-index.json.
 //   - Codriver (3d-assets.codriver.io): CC BY 4.0. Its list is in lib/landmark-index.json,
 //     with outlines drawn from the models.
+//   - OpenCities (opencities.dev): its places are ODbL 1.0, each model under a licence of its
+//     own (MIT, CC BY 4.0, ODbL). Its models are in a format of its own, so they are converted
+//     by scripts/build-landmarks-opencities.mjs and served from this site: a list
+//     (landmarks/opencities.json) and one file of every model (landmarks/opencities.bin, read a
+//     slice at a time). Neither is in the repository; without them the catalog is empty.
 //
 // An outline (replacementFootprint) is what tells the library which buildings to hide: those
 // whose center, or 40 % of whose area, is inside. Without one it hides the whole rectangle
@@ -20,7 +25,7 @@
 //
 //   node scripts/test-lib.mjs lib/landmark-sources.test.ts   (offline)
 
-export type LandmarkSourceId = "open" | "codriver" | "barrelman"
+export type LandmarkSourceId = "open" | "codriver" | "barrelman" | "opencities"
 
 export interface LandmarkSource { id: LandmarkSourceId; name: string; url: string; licence: string; licenceUrl: string; about: string; /** What a person finds at `url`. */ page: string }
 
@@ -32,9 +37,10 @@ export interface LandmarkSource { id: LandmarkSourceId; name: string; url: strin
 export const LANDMARK_SOURCES: readonly LandmarkSource[] = [
   { id: "open", name: "Open Landmarks", url: "https://open-landmarks.benmaps.fr/", licence: "CC BY 4.0", licenceUrl: "https://open-landmarks.benmaps.fr/licenses/", about: "88 models, mostly Paris, then San Francisco and London", page: "Gallery of the models" },
   { id: "barrelman", name: "Barrelman Landmarks", url: "https://landmarks.barrelman.dev/", licence: "CC0", licenceUrl: "https://creativecommons.org/publicdomain/zero/1.0/", about: "over 3,100 models, three quarters of them in North America", page: "Map and viewer of the models" },
+  { id: "opencities", name: "OpenCities", url: "https://opencities.dev/", licence: "ODbL 1.0", licenceUrl: "https://github.com/william-wei-zhu/opencities/blob/main/DATA-LICENSE.md", about: "167 hand-made models in 19 places: Warsaw, London, Tokyo, Prague, Düsseldorf, Baghdad", page: "The cities, to walk through" },
   { id: "codriver", name: "Codriver", url: "https://3d-assets.codriver.io/", licence: "CC BY 4.0", licenceUrl: "https://creativecommons.org/licenses/by/4.0/", about: "675 landmarks and bridges in 217 cities", page: "Gallery of the models" },
 ]
-export const LANDMARK_SOURCE_IDS = ["open", "barrelman", "codriver"] as const satisfies readonly LandmarkSourceId[]
+export const LANDMARK_SOURCE_IDS = ["open", "barrelman", "opencities", "codriver"] as const satisfies readonly LandmarkSourceId[]
 
 type LngLat = [number, number]
 type Bounds = [number, number, number, number]
@@ -213,6 +219,72 @@ const absolute = (base: string, lod: LodRef): LodRef => ({
   ...(lod.gzip ? { gzip: { url: new URL(lod.gzip.url, base).href, bytes: lod.gzip.bytes } } : {}),
 })
 
+// --- OpenCities: converted models, served from this site -----------------------------------
+
+interface OpenCitiesIndex {
+  commit: string
+  pack: { bytes: number; sha256: string }
+  credits: string[]
+  /** `far` and `near`: where the gzipped GLB is in the pack, its length there, its length once read. */
+  models: { id: string; name: string; anchor: LngLat; bounds: Bounds; height: number; far: [number, number, number]; near?: [number, number, number]; credit: number; outline: string[] }[]
+}
+const siteBase = () => (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/"
+
+/** The list, or null where the files were not put (a checkout without them): the catalog is then empty, not broken. */
+async function openCitiesIndex(): Promise<OpenCitiesIndex | null> {
+  const res = await fetch(`${siteBase()}landmarks/opencities.json`, { cache: "no-cache" })
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`HTTP ${res.status} for landmarks/opencities.json`)
+  // A server that answers every unknown address with the page itself.
+  try { const body = await res.json() as OpenCitiesIndex; return Array.isArray(body?.models) ? body : null } catch { return null }
+}
+
+/** OpenCities as a catalog. Exported for its test: the page opens it through catalogOf. */
+export async function openCitiesCatalog(): Promise<Catalog> {
+  const index = await openCitiesIndex()
+  const cells = new Map<string, LandmarkAsset[]>()
+  let maxHeightM = 0
+  for (const m of index?.models ?? []) {
+    maxHeightM = Math.max(maxHeightM, m.height)
+    // The pack's hash in the address: a slice kept by the browser is never one of an older pack.
+    const lod = ([at, length, bytes]: [number, number, number]): LodRef => ({ url: `${OPENCITIES_MODEL}${index!.pack.sha256.slice(0, 12)}/${at}-${length}.glb`, bytes })
+    const key = cellOf(m.anchor)
+    if (!cells.has(key)) cells.set(key, [])
+    cells.get(key)!.push({
+      id: `opencities:${m.id}`, source: "opencities", revision: index!.commit.slice(0, 12), name: m.name, anchor: m.anchor, bounds: m.bounds, minZoom: 15, detailZoom: m.near ? 17 : 99,
+      lods: { low: lod(m.far), ...(m.near ? { detail: lod(m.near) } : {}) },
+      replacementFootprint: { type: "MultiPolygon", coordinates: m.outline.length ? decodeOutline(m.outline) : nothingAt(m.anchor) },
+      attribution: index!.credits[m.credit] ?? "",
+    })
+  }
+  return { release: index?.commit.slice(0, 8) ?? "", maxHeightM, occupied: new Set(cells.keys()), cell: async (key) => cells.get(key) ?? [] }
+}
+
+// A server that ignores Range sends the whole pack: read once, then cut from memory.
+const wholePacks = new Map<string, Promise<ArrayBuffer>>()
+/** One model out of the pack: the address names its slice ("<hash>/<offset>-<length>.glb"), stored gzipped. */
+async function openCitiesModel(url: string, init?: RequestInit): Promise<Response> {
+  const [, hash, at, length] = /\/opencities\/([0-9a-f]+)\/(\d+)-(\d+)\.glb$/.exec(url) ?? []
+  if (!hash) return new Response("", { status: 404 })
+  const pack = `${siteBase()}landmarks/opencities.bin?v=${hash}`, [from, size] = [Number(at), Number(length)]
+  const cut = async (all: Promise<ArrayBuffer>) => new Blob([(await all).slice(from, from + size)]).stream()
+  let body: ReadableStream<Uint8Array> | null
+  const known = wholePacks.get(pack)
+  if (known) body = await cut(known)
+  else {
+    const res = await fetch(pack, { signal: init?.signal, headers: { Range: `bytes=${from}-${from + size - 1}` } })
+    if (res.status === 206) body = res.body
+    else if (res.ok) {
+      const all = res.arrayBuffer()
+      wholePacks.set(pack, all)
+      all.catch(() => wholePacks.delete(pack))
+      body = await cut(all)
+    } else return new Response("", { status: res.status })
+  }
+  if (!body) return new Response("", { status: 502 })
+  return new Response(body.pipeThrough(new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>), { headers: { "content-type": "model/gltf-binary" } })
+}
+
 /** A Barrelman model newer than the index: no outline yet, so the middle of its rectangle. */
 function middleOf([w, s, e, n]: Bounds): Polygons {
   const [dx, dy] = [(e - w) * 0.15, (n - s) * 0.15]
@@ -283,6 +355,7 @@ const CATALOGS: Record<LandmarkSourceId, () => Promise<Catalog>> = {
   open: () => remoteCatalog("open", "https://open-landmarks.benmaps.fr", "preview"),
   codriver: codriverCatalog,
   barrelman: () => remoteCatalog("barrelman", "https://landmarks.barrelman.dev", "latest"),
+  opencities: openCitiesCatalog,
 }
 // Read once for every view and every choice of sources; a failure is asked again next time.
 const opened = new Map<LandmarkSourceId, Promise<Catalog>>()
@@ -315,6 +388,8 @@ const WARM_M = 2000
 // --- The merged catalog the library reads --------------------------------------------------
 
 const MERGED = "https://landmarks.terrain-viewer.invalid"
+/** Where the library is told OpenCities' models are: openCitiesModel answers. */
+const OPENCITIES_MODEL = `${MERGED}/opencities/`
 /** The `catalogueUrl` to give the library with landmarksFetch: no server has it. */
 export const MERGED_CATALOGUE_URL = `${MERGED}/catalogue.json`
 /** The library looks for models past the view's edge by the height of the tallest, more as the map
@@ -382,11 +457,12 @@ export function landmarksFetch(sources: readonly LandmarkSourceId[], onError: (e
   return async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
     if (!url.startsWith(MERGED)) return fetch(input, keepCopy(url, init))
+    if (url.startsWith(OPENCITIES_MODEL)) return openCitiesModel(url, init)
     if (url === MERGED_CATALOGUE_URL) {
       const list = await (catalogs ??= all())
       if (!list.length) { catalogs = null; throw new Error("no landmark catalog answered") }
       return answer({
-        release: list.map((c) => c.release).join("+"), maxHeightM: Math.min(MAX_HEIGHT_M, Math.max(...list.map((c) => c.maxHeightM))), attribution: "",
+        release: list.map((c) => c.release).filter(Boolean).join("+"), maxHeightM: Math.min(MAX_HEIGHT_M, Math.max(...list.map((c) => c.maxHeightM))), attribution: "",
         index: { zoom: CELL_ZOOM, template: `${MERGED}/cell/{x}/{y}`, occupied: [...new Set(list.flatMap((c) => [...c.occupied]))] },
       })
     }

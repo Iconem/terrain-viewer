@@ -1,9 +1,10 @@
 // The merge of the landmark catalogs (lib/landmark-sources.ts) on hand-made models.
 //   node scripts/test-lib.mjs lib/landmark-sources.test.ts   (offline)
 import { test } from "node:test"
+import { gzipSync } from "node:zlib"
 import assert from "node:assert/strict"
 import index from "./landmark-index.json"
-import { cellOf, decodeOutline, LANDMARK_SOURCE_IDS, landmarksCredit, landmarksFetch, landmarkSourceOf, MERGED_CATALOGUE_URL, mergeLandmarks, neighborsNear, samePlace, shareInside, type LandmarkAsset, type LandmarkSourceId } from "./landmark-sources"
+import { cellOf, decodeOutline, LANDMARK_SOURCE_IDS, landmarksCredit, landmarksFetch, landmarkSourceOf, MERGED_CATALOGUE_URL, mergeLandmarks, neighborsNear, openCitiesCatalog, samePlace, shareInside, type LandmarkAsset, type LandmarkSourceId } from "./landmark-sources"
 
 // Near the equator a hundred-thousandth of a degree is 1.11 m both ways.
 const M = 1 / 111319.49
@@ -168,5 +169,81 @@ test("the credit names the catalogs of the models drawn, and no other", () => {
   assert.equal(eiffel.match(/OpenStreetMap contributors/g)?.length, 1)
   assert.doesNotMatch(eiffel, /undefined/)
   assert.equal(landmarkSourceOf("barrelman:eiffel-tower")?.name, "Barrelman Landmarks")
-  assert.deepEqual([...LANDMARK_SOURCE_IDS], ["open", "barrelman", "codriver"])
+  assert.deepEqual([...LANDMARK_SOURCE_IDS], ["open", "barrelman", "opencities", "codriver"])
+  // OpenCities: its own line, what each model states, OpenStreetMap once.
+  const gherkin = landmarksCredit([{ id: "opencities:london/gherkin", attribution: "Boris Bikes, Altan Tutar and contributors (MIT), model by altanapps" }, { id: "opencities:london/shard", attribution: "Boris Bikes, Altan Tutar and contributors (MIT), model by altanapps" }])
+  assert.match(gherkin, /opencities\.dev.*OpenCities.*ODbL 1\.0/)
+  assert.equal(gherkin.match(/Boris Bikes/g)?.length, 1)
+  assert.equal(gherkin.match(/OpenStreetMap contributors/g)?.length, 1)
+})
+
+// --- OpenCities: a list and a pack on the site itself ---------------------------------------
+
+/** The site with (or without) the two built files; `ranges`: whether it honours Range. */
+async function withSite(files: { list?: unknown; pack?: Uint8Array } | "page", ranges: boolean, run: (asked: string[]) => Promise<void>) {
+  const real = globalThis.fetch, asked: string[] = []
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    const range = new Headers(init?.headers).get("range")
+    asked.push(`${input}${range ? ` ${range}` : ""}`)
+    if (files === "page") return new Response("<!doctype html><title>the app</title>", { headers: { "content-type": "text/html" } })
+    if (input === "/landmarks/opencities.json") return files.list ? Response.json(files.list) : new Response("", { status: 404 })
+    if (input.startsWith("/landmarks/opencities.bin") && files.pack) {
+      const [, from, to] = /bytes=(\d+)-(\d+)/.exec(range ?? "") ?? []
+      return ranges && from ? new Response(files.pack.slice(Number(from), Number(to) + 1), { status: 206 }) : new Response(files.pack)
+    }
+    return new Response("", { status: 404 })
+  }) as typeof fetch
+  try { await run(asked) } finally { globalThis.fetch = real }
+}
+
+test("OpenCities: without its files, or on a server that answers anything with the page, the catalog is empty", async () => {
+  for (const site of [{}, "page"] as const) await withSite(site, true, async () => {
+    const catalog = await openCitiesCatalog()
+    assert.equal(catalog.occupied.size, 0)
+    assert.deepEqual(await catalog.cell("2046/1362"), [])
+  })
+})
+
+test("OpenCities: models are slices of one pack, with or without Range", async () => {
+  const glbs = [new TextEncoder().encode("glTF the far gherkin"), new TextEncoder().encode("glTF the near gherkin, finer")]
+  const zipped = glbs.map((g) => new Uint8Array(gzipSync(g)))
+  const pack = new Uint8Array([...new Uint8Array(7), ...zipped[0], ...zipped[1]])
+  const outline = index.codriver.models.find((m) => m.id === "london-the-gherkin" || /gherkin/.test(m.id))!
+  const list = {
+    commit: "e93776c5048ff446189f739bb720c229aaa8b8b8", pack: { bytes: pack.length, sha256: "ab".repeat(32) }, credits: ["Boris Bikes, Altan Tutar and contributors (MIT), model by altanapps"],
+    models: [
+      { id: "london/gherkin", name: "30 St Mary Axe (The Gherkin)", anchor: outline.anchor, bounds: outline.bounds, height: 180, far: [7, zipped[0].length, glbs[0].length], near: [7 + zipped[0].length, zipped[1].length, glbs[1].length], credit: 0, outline: outline.outline },
+      { id: "warsaw/papal-cross-warsaw", name: "Papal Cross", anchor: [21.0128, 52.2412], bounds: [21.0127, 52.2411, 21.0129, 52.2413], height: 9, far: [7, zipped[0].length, glbs[0].length], credit: 0, outline: [] },
+    ],
+  }
+  await withSite({ list, pack }, true, async (asked) => {
+    const get = landmarksFetch(["opencities", "codriver"])
+    const catalogue = await (await get(MERGED_CATALOGUE_URL)).json()
+    const london = cellOf(outline.anchor as [number, number]), [x, y] = london.split("/")
+    assert.ok(catalogue.index.occupied.includes(london) && catalogue.index.occupied.includes(cellOf([21.0128, 52.2412])))
+    const { assets } = await (await get(catalogue.index.template.replace("{x}", x).replace("{y}", y))).json() as { assets: LandmarkAsset[] }
+    // The same building in Codriver's list: OpenCities comes first, Codriver's Gherkin is not drawn.
+    const gherkins = assets.filter((a) => /gherkin/i.test(a.id))
+    assert.deepEqual(gherkins.map((a) => a.id), ["opencities:london/gherkin"])
+    const [gherkin] = gherkins
+    assert.equal(gherkin.detailZoom, 17)
+    assert.equal(gherkin.lods.low.bytes, glbs[0].length)
+    assert.equal(gherkin.attribution, list.credits[0])
+    assert.equal(await (await get(gherkin.lods.low.url)).text(), "glTF the far gherkin")
+    assert.equal(await (await get(gherkin.lods.detail!.url)).text(), "glTF the near gherkin, finer")
+    assert.ok(asked.some((a) => a.endsWith(`bytes=7-${6 + zipped[0].length}`)))
+    // A statue: one level of detail, and no building hidden.
+    const [cross] = (await (await get(`https://landmarks.terrain-viewer.invalid/cell/${cellOf([21.0128, 52.2412])}`)).json() as { assets: LandmarkAsset[] }).assets
+    assert.equal(cross.detailZoom, 99)
+    assert.equal(cross.lods.detail, undefined)
+    assert.deepEqual(cross.replacementFootprint.coordinates[0][0][0], [21.0128, 52.2412])
+    // A server that sends the whole file whatever is asked: read once, both models right.
+    await withSite({ list, pack }, false, async (again) => {
+      const other = gherkin.lods.low.url.replace("abababababab", "cdcdcdcdcdcd"), finer = gherkin.lods.detail!.url.replace("abababababab", "cdcdcdcdcdcd")
+      assert.equal(await (await get(other)).text(), "glTF the far gherkin")
+      assert.equal(await (await get(finer)).text(), "glTF the near gherkin, finer")
+      assert.equal(again.length, 1)
+    })
+    assert.equal((await get("https://landmarks.terrain-viewer.invalid/opencities/nothing.glb")).status, 404)
+  })
 })
