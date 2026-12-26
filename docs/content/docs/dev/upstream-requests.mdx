@@ -233,7 +233,7 @@ Dropped on 2026-12-14: [our comment on issue 434](https://github.com/onthegomap/
 > - The protocol handler builds a `LocalDemManager` with a custom `getTile`: a plain http(s) tile is fetched in the worker; any custom scheme (`vrt://`, `lerc://`, a DEM difference) is asked of the main thread with `self.worker.actor.sendAsync` and comes back as a transferred `ImageBitmap`. One gotcha: the message needs `targetMapId: "global-dispatcher"`, or every map's actor answers it.
 > - `setWorkerCount(4)` then traces several tiles at once (MapLibre defaults to one worker on Chrome): ten contour tiles went from 560 to 440 ms, and from 1.5 to 0.9 s over a computed DEM.
 >
-> Code: [`contour-worker-client.ts`](https://github.com/Iconem/terrain-viewer/blob/main/lib/contour-worker-client.ts) and [`contour-worker-body.js`](https://github.com/Iconem/terrain-viewer/blob/main/lib/contour-worker-body.js). The one thing that would make this lighter is exposing `dist/index.min.js` (or a worker-ready entry) in the package `exports` map; we import it by its `node_modules` path today. Feel free to close our part of this request.
+> Code: [`contour-worker-client.ts`](https://github.com/Iconem/terrain-viewer/blob/main/lib/contour-worker-client.ts) and [`contour-worker-entry.js`](https://github.com/Iconem/terrain-viewer/blob/main/lib/contour-worker-entry.js), a module that imports `maplibre-contour` and is bundled into a file the workers import. Feel free to close our part of this request.
 
 </details>
 

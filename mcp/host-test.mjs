@@ -14,7 +14,8 @@ import { Client } from "@modelcontextprotocol/client"
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio"
 
 // HOST_VIEW=exact: a view the in-chat map draws by itself; otherwise one that needs the app's modes.
-const args = process.env.HOST_VIEW === "exact"
+// HOST_ARGS='{"lat":…,"modes":["hillshade","contours"]}': any view (the contours test of 2026-12-26).
+const args = process.env.HOST_ARGS ? JSON.parse(process.env.HOST_ARGS) : process.env.HOST_VIEW === "exact"
   ? { lat: 45.9763, lng: 7.6586, zoom: 12.5, viewMode: "3d", modes: ["hillshade", "basemap"], place: "Matterhorn" }
   : { lat: 45.9763, lng: 7.6586, zoom: 12.5, viewMode: "3d", modes: ["hillshade", "slope"], place: "Matterhorn" }
 

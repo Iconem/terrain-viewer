@@ -209,9 +209,56 @@ function cacheSet(core: DemCore, key: string, value: Promise<DecodedTile | null>
 
 /** The default `loadTile`: the address fetched, its picture decoded with no
  *  colour conversion and no premultiplied alpha. */
+// ─── Why a tile is not there ────────────────────────────────────────────────
+//
+// A tile loader answers null for "no tile", whatever the reason, and every
+// mode treats it the same way (the tile is skipped). What differs is whether
+// it is worth a line in the console: a source that has no tile at a place
+// (the sea under Mapterhorn, a national DEM outside its country, the end of a
+// small archive: 404, 204, and the 403 a bucket answers for a key it does not
+// hold) is the ordinary case and says nothing; a server error, a refused
+// request or a tile that does not decode is a fault. The reason is kept
+// beside the shared fetch, and the error for a missing centre tile carries it.
+
+/** HTTP statuses that mean "this source has no tile here". */
+const NO_TILE_STATUS = new Set([204, 403, 404, 410])
+/** Messages of the loaders' own "no tile here" errors (a PMTiles archive, a
+ *  mosaic fetch, the contour worker's reader). */
+const NO_TILE_MESSAGE = /No tile in the archive|\((?:204|403|404|410)\)|HTTP (?:204|403|404|410)\b/
+
+/** Statuses of the last failed requests that were NOT "no tile here", by
+ *  address; read once by fetchDecodedTile. Small and bounded. */
+const faultStatuses = new Map<string, number>()
+
+/** For a tile loader that answers null on a bad status: says which status it
+ *  was, so a server fault is not taken for a missing tile. */
+export function noteTileHttpStatus(url: string, status: number): void {
+  if (NO_TILE_STATUS.has(status)) return
+  if (faultStatuses.size >= 256) faultStatuses.delete(faultStatuses.keys().next().value as string)
+  faultStatuses.set(url, status)
+}
+
+/** The centre tile of a padded grid could not be had. `missing`: the source
+ *  has none there (expected, not worth a log); otherwise a fault, or unknown
+ *  (a custom loader). The message is unchanged ("Failed to fetch center tile
+ *  at z/x/y"): callers match on it (lib/tile-mosaic.ts isRetryableTileError). */
+export class CenterTileError extends Error {
+  readonly missing: boolean
+  constructor(message: string, missing: boolean) {
+    super(message)
+    this.name = "CenterTileError"
+    this.missing = missing
+  }
+}
+
+/** Whether an error only says "this source has no tile here": nothing to log. */
+export function isMissingTileError(err: unknown): boolean {
+  return err instanceof CenterTileError && err.missing
+}
+
 export async function fetchTileBitmap(url: string, signal: AbortSignal): Promise<ImageBitmap | null> {
   const response = await fetch(url, { signal })
-  if (!response.ok) return null
+  if (!response.ok) { noteTileHttpStatus(url, response.status); return null }
   const blob = await response.blob()
   return createImageBitmap(blob, RAW_BITMAP)
 }
@@ -242,7 +289,11 @@ export async function fetchDecodedTile(
   const loadTile = core.hooks.loadTile ?? fetchTileBitmap
   const decode = async (): Promise<DecodedTile | null> => {
     const bitmap = await loadTile(url, fetchSignal)
-    if (!bitmap) return null
+    if (!bitmap) {
+      // Why it is null: see "Why a tile is not there" above.
+      noteNullTile(url, faultStatuses.delete(url))
+      return null
+    }
     // Through a VideoFrame where there is one: see bitmap-pixels.ts.
     const { data, width, height } = await readBitmapPixels(bitmap)
 
@@ -279,7 +330,8 @@ export async function fetchDecodedTile(
       if (fetchSignal.aborted) return null
       try {
         return await decode()
-      } catch {
+      } catch (err) {
+        if (!fetchSignal.aborted) noteNullTile(url, !NO_TILE_MESSAGE.test(String((err as Error)?.message)))
         return null
       }
     }
@@ -295,6 +347,18 @@ export async function fetchDecodedTile(
 /** Waiting tiles per shared decoded-tile fetch (see fetchDecodedTile). Keyed
  *  by the promise a core's cache holds, so it is the core's own though it
  *  is declared once. */
+/** Whether the last fetch of an address that came back null did so on a
+ *  fault (true) or because the source has no tile there (false); see "Why a
+ *  tile is not there". By address, not by promise: fetchDecodedTile is an
+ *  async function, its callers never see the shared promise. Absent for a
+ *  custom loader: unknown, which is not "missing". Bounded. */
+const nullTiles = new Map<string, boolean>()
+function noteNullTile(url: string, fault: boolean): void {
+  nullTiles.delete(url)
+  if (nullTiles.size >= 1024) nullTiles.delete(nullTiles.keys().next().value as string)
+  nullTiles.set(url, fault)
+}
+
 const sharedFetches = new WeakMap<Promise<DecodedTile | null>, { controller: AbortController; waiters: number }>()
 
 function joinSharedFetch(promise: Promise<DecodedTile | null>, signal: AbortSignal): void {
@@ -496,7 +560,10 @@ async function paddedGrid(
   // the Iso-line) was drawn at twice its size from the tile's corner.
   for (const [key, t] of resolved) if (t) resolved.set(key, fitTileToSize(t, n))
   const centerTile = resolved.get("0,0")
-  if (!centerTile) throw new Error(`Failed to fetch center tile at ${z}/${x}/${y}`)
+  if (!centerTile) {
+    const fault = fetchTile || core.decodedTileLoader ? undefined : nullTiles.get(upstreamUrl(wrapTileX(x, z), y))
+    throw new CenterTileError(`Failed to fetch center tile at ${z}/${x}/${y}`, fault === false)
+  }
 
   // The nine (or 25) sources, a missing neighbour (world edge, failed fetch,
   // the end of a small archive) standing in as the centre tile, whose edge

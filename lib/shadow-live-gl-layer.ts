@@ -34,7 +34,7 @@
 import type { CustomLayerInterface, CustomRenderMethodInput, CustomTerrainRenderInput, Map as MapLibreMap } from "maplibre-gl"
 import { createTileMesh } from "maplibre-gl"
 import { compileProgram, mapTileVertexShader, TERRAIN_TILE_VERT } from "./live-dem-gl-layer"
-import { fetchPaddedElevationGrid, sharedTileCache, type UpstreamEncoding } from "./normal-derived-protocol"
+import { fetchPaddedElevationGrid, isMissingTileError, sharedTileCache, type UpstreamEncoding } from "./normal-derived-protocol"
 import {
   chooseFarLayout, chooseMosaicLayout, farTransform, layoutContains, lngLatToMercator, shadowFragmentShader, sunStepVector,
   CURVATURE_PER_M2, FAR_MAX_TILES, SHADOW_MAX_STEPS, SHADOW_MOSAIC_MAX_SIDE, SHADOW_MOSAIC_MAX_TILES, SUN_RADIUS_DEG, type MosaicLayout,
@@ -191,6 +191,10 @@ export class ShadowLiveLayer implements CustomLayerInterface {
   private nodataTile: Float32Array | null = null
   private revision = 0
   private loggedFetchError = false
+  /** Tiles the source does not have (the sea, outside a national DEM): not
+   *  asked again, and not logged. Without this a missing tile was requested
+   *  on every frame that wanted it, each one a 404 line in the console. */
+  private absent = new Set<string>()
 
   constructor(id: string, options: ShadowLiveOptions) {
     this.id = id
@@ -282,6 +286,7 @@ export class ShadowLiveLayer implements CustomLayerInterface {
     this.meshVao = this.emptyVao = null
     this.grids.clear()
     this.pending.clear()
+    this.absent.clear()
     this.gl = null
     this.map = null
   }
@@ -290,7 +295,7 @@ export class ShadowLiveLayer implements CustomLayerInterface {
 
   private fetchGrid = (z: number, x: number, y: number) => {
     const key = keyOf(z, x, y)
-    if (this.pending.has(key) || this.grids.has(key)) return
+    if (this.pending.has(key) || this.grids.has(key) || this.absent.has(key)) return
     this.pending.add(key)
     const n = this.options.tileSize
     fetchPaddedElevationGrid(sharedTileCache, this.options.upstreamTemplate, this.options.encoding, z, x, y, n, this.abort.signal, 0)
@@ -310,9 +315,17 @@ export class ShadowLiveLayer implements CustomLayerInterface {
       })
       .catch((err) => {
         this.pending.delete(key)
+        // The source has no tile there: the ordinary case, drawn as no data.
+        if (isMissingTileError(err)) {
+          if (this.absent.size > 4096) this.absent.clear()
+          this.absent.add(key)
+          return
+        }
+        // A fault (server error, refused request, a tile that does not
+        // decode): said once, as a warning, the layer goes on with the rest.
         if (err?.name !== "AbortError" && !this.disposed && !this.loggedFetchError) {
           this.loggedFetchError = true
-          console.error(`[shadow-live-gl-layer] DEM tile fetch failed (z${z}/${x}/${y}); template=${this.options.upstreamTemplate}`, err)
+          console.warn(`[shadow-live-gl-layer] DEM tile fetch failed (z${z}/${x}/${y}); template=${this.options.upstreamTemplate}`, err)
         }
       })
   }
