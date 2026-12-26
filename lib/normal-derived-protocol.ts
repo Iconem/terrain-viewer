@@ -31,12 +31,13 @@ import {
   createDemCore, fetchDecodedTile as coreFetchDecodedTile, fetchPaddedElevationGrid as coreFetchPaddedElevationGrid,
   fetchAncestorGrid as coreFetchAncestorGrid, terrariumTile, toTileImage, RAW_BITMAP,
   type DecodedTile, type DecodedTileLoader, type PaddedElevationGrid, type PaddedTileRead,
-  type TileImage, type UpstreamEncoding, type AncestorGrid,
+  type TileImage, type UpstreamEncoding, type AncestorGrid, noteTileHttpStatus,
 } from "@iconem/dem-core"
 import type { DemAddress } from "@iconem/maplibre-dem-modes"
 
 export type { UpstreamEncoding, DecodedTile, DecodedTileLoader, PaddedElevationGrid, ElevationWindow, AncestorGrid } from "@iconem/dem-core"
 export {
+  isMissingTileError,
   bilinearSamplePadded, bilinearValidPadded, tileRowToLatRad, RAD_TO_DEG, groundResolutionM, tileGroundResolutionM,
   YIELD_EVERY_ROWS, yieldToMainThread, hornGradient,
 } from "@iconem/dem-core"
@@ -142,7 +143,7 @@ export async function loadTileBitmap(url: string, signal: AbortSignal): Promise<
   // "URL scheme is not supported".
   if (customScheme(url)) return toBitmap(await dispatchTile(url, signal))
   const response = await fetch(url, { signal })
-  if (!response.ok) return null
+  if (!response.ok) { noteTileHttpStatus(url, response.status); return null }
   const blob = await response.blob()
   return createImageBitmap(blob, RAW_BITMAP)
 }

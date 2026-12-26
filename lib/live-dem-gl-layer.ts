@@ -31,7 +31,7 @@ import type { CustomLayerInterface, CustomRenderMethodInput, CustomTerrainRender
 import { createTileMesh } from "maplibre-gl"
 import { isHostedTerrain } from "./hosted-terrain"
 import { computeNormalPixels } from "./normals-protocol"
-import { groundResolutionM, tileRowToLatRad, RAD_TO_DEG, type UpstreamEncoding } from "./normal-derived-protocol"
+import { groundResolutionM, isMissingTileError, tileRowToLatRad, RAD_TO_DEG, type UpstreamEncoding } from "./normal-derived-protocol"
 
 export type LiveDemOptions = {
   upstreamTemplate: string
@@ -232,6 +232,10 @@ export abstract class LiveDemGlLayer<O extends LiveDemOptions> implements Custom
   private frameCounter = 0
   private loggedError = false
   private loggedFetchError = false
+  /** Tiles the source does not have (the sea, outside a national DEM): not
+   *  asked again, and not logged. Without this a missing tile was requested
+   *  on every frame that wanted it, each one a 404 line in the console. */
+  private absent = new Set<string>()
   private revision = 0
   private viewKey = ""
 
@@ -311,6 +315,7 @@ export abstract class LiveDemGlLayer<O extends LiveDemOptions> implements Custom
     for (const entry of this.textures.values()) gl.deleteTexture(entry.texture)
     this.textures.clear()
     this.pending.clear()
+    this.absent.clear()
     for (const program of this.mapPrograms.values()) gl.deleteProgram(program)
     this.mapPrograms.clear()
     if (this.terrainProgram) gl.deleteProgram(this.terrainProgram)
@@ -335,7 +340,7 @@ export abstract class LiveDemGlLayer<O extends LiveDemOptions> implements Custom
   }
 
   private fetchTile(t: TileXYZ, key: string) {
-    if (this.pending.has(key)) return
+    if (this.pending.has(key) || this.absent.has(key)) return
     this.pending.add(key)
     const { z, x, y } = t
     // computeNormalPixels for its refcounted cache, abort handling and
@@ -367,9 +372,17 @@ export abstract class LiveDemGlLayer<O extends LiveDemOptions> implements Custom
       })
       .catch((err) => {
         this.pending.delete(key)
+        // The source has no tile there: the ordinary case, the ancestor is drawn.
+        if (isMissingTileError(err)) {
+          if (this.absent.size > 4096) this.absent.clear()
+          this.absent.add(key)
+          return
+        }
+        // A fault (server error, refused request, a tile that does not
+        // decode): said once, as a warning, the layer goes on with the rest.
         if (err?.name !== "AbortError" && !this.loggedFetchError) {
           this.loggedFetchError = true
-          console.error(`[${this.tag}] DEM tile fetch/compute failed (z${z}/${x}/${y}); template=${this.options.upstreamTemplate}`, err)
+          console.warn(`[${this.tag}] DEM tile fetch/compute failed (z${z}/${x}/${y}); template=${this.options.upstreamTemplate}`, err)
         }
       })
   }
