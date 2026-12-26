@@ -99,6 +99,18 @@
       "release": "hosted-terrain"
     },
     {
+      "name": "opencities.bin",
+      "dir": "public/landmarks",
+      "size": 28923829,
+      "sha256": "389d3c37e5ee6a5f4e8e586ccd3e5a6fd8dfad6156c3a00be5623de3379d1890"
+    },
+    {
+      "name": "opencities.json",
+      "dir": "public/landmarks",
+      "size": 58342,
+      "sha256": "763b7ad7d05d40f54c86008f8b1d4a2e1fc302b1586413bc9427df6c9496035d"
+    },
+    {
       "name": "amazon-sites-walker2023.geojson",
       "dir": "public/vector",
       "size": 463559,

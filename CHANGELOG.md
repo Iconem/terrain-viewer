@@ -1,3 +1,21 @@
+# Changelog — OpenCities Landmarks
+
+<!-- released: 2026-12-27T00:30 -->
+
+#### TL;DR
+
+- **OpenCities as a fourth landmark catalog**: 167 hand-made models in 19 cities (Warsaw, London, Tokyo, Prague, Düsseldorf, Baghdad…), converted and credited. See [Landmarks](/docs/features/landmarks).
+- **Contours in the MCP view**: the contour worker now starts in a sandboxed frame.
+
+#### Details
+
+##### Changes
+
+- Console: no more "Failed to fetch center tile" where a source has no tile; such tiles are no longer asked again on every frame.
+- Console: the React warning when split view changes is gone.
+- Console: no CORS error at load from the max-zoom probe; isoline sources take the probed max zoom.
+- Related work: Azimuth.
+
 # Changelog — Earthwork Detector, Measured
 
 <!-- released: 2026-12-26T20:30 -->
